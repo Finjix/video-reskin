@@ -14,7 +14,7 @@ For 换元素 or any object substitution, follow the [element workflow](referenc
 1. Run `init --work-order <json>` with the source paths, optional `output_root` and the requested style. Use `realistic` for 写实 or realistic materials and `dark` for 暗黑 or a dark fantasy night in the game's stylized 3D look. Ask when the requested style is unclear.
 2. Run `analyze` and `survey`. Read the source sheets, mark non-game intervals and the end card, and note clear appearances of scenes, characters, props and ground. Submit the findings with `plan --input` using the [command guide](references/workflow.md).
 3. Run `refs` for the next unapproved segment. Choose the starting image and the fewest full frames covering the segment, prioritizing newly appearing content. Follow the [reference steps](references/workflow.md#references) and [image standards](references/review.md#reference-images).
-4. Run `render`, then `check`. Open every sheet of synchronized source and result frames. Apply the [segment standards](references/review.md#video-segments) and record the decision with `approve`, `redo` or `select-best`.
+4. Run `render`, then `check`. Open every sheet of synchronized source and result frames and every screening strip. Apply the [segment standards](references/review.md#video-segments) and record the decision with `approve` (with `--reason` for flagged segments), `redo` or `select-best`.
 5. Repeat for each segment, then run `assemble` to place gameplay, original footage, end cards and audio on the source clock.
 
 Use `status` to resume. Commands reuse submitted generation IDs. If the service reports a failed generation, rerun the command to resubmit it.

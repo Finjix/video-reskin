@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from reskin import job as JOB, lumos, net, review, runtime
+from reskin import job as JOB, lumos, net, review, runtime, screening
 from reskin.common import FFMPEG, FPS, ROOT, digest, read, run, sha, video_info, write
 
 MAX_FRAMES = 720               # Seedance's 30 s input maximum
@@ -570,7 +570,9 @@ def check(job, sid, plan, seg, generation_id=None, at=None):
         generated = still(result, frame, folder / f"frame-{frame}-result.png")
         return {"at": frame / FPS, "images": {"original": str(original), "result": str(generated)}}
     info = saved(job, f"catalog/{sid}")
-    evidence = review.sheets(source, a, b, (info["width"], info["height"]), folder, result)
+    size = (info["width"], info["height"])
+    evidence = review.sheets(source, a, b, size, folder, result)
+    evidence.update(screen_segment(source, a, b, size, folder, result, seg["id"]))
     data = {"token": token, "generation_id": generation_id, "source_video": str(source),
             "source_range": [a / FPS, b / FPS], "result_video": str(result), "target_style": look(job)["target"], **evidence}
     if generation_id == current:
@@ -578,14 +580,37 @@ def check(job, sid, plan, seg, generation_id=None, at=None):
     return data
 
 
-def approve(job, sid, plan, seg):
+def screen_segment(source, a, b, size, folder, result, name):
+    """Screen every frame of a segment against the source: flicker flags, their strips and a timeline."""
+    count = b - a
+    path = folder / "screening.json"
+    stats = read(path) if path.is_file() else None
+    if not stats or len(stats.get("changed", [])) != count:
+        stats = put(folder, "screening", screening.block_stats(source, a, result, 0, count, size, folder / "screening"))
+    flags, threshold = screening.flicker_flags(stats, range(count))
+    flags = screening.number(flags, name + "-")
+    labels = [f"{n / FPS:.3f} s" for n in range(count)]
+    events = screening.strip_events(flags, [], stats, name + "-")
+    strips = screening.strips(source, a, result, 0, events, labels, size, stats["grid"], folder / "strips")
+    chart = screening.timeline(stats, [[0, count]], [], flags, labels, folder / "timeline.png", threshold=threshold)
+    return {"flags": flags, "strips": strips, "timeline": chart}
+
+
+def approve(job, sid, plan, seg, reason=None):
     ready(job, sid, plan, seg)
     c = saved(job, f"checks/{sid}-{seg['id']}")
     token = check_token(job, sid, plan, seg)
     r = record(job, sid, seg)
-    sheets = c.get("sheets")
-    if r.get("status") != "done" or c.get("token") != token or not sheets or not all(Path(p).is_file() for p in sheets):
+    evidence = [*c.get("sheets", []), *c.get("strips", [])]
+    if (r.get("status") != "done" or c.get("token") != token or not c.get("sheets") or "strips" not in c
+            or not all(Path(p).is_file() for p in evidence)):
         raise ValueError("run check and review the current generation before approving")
+    if c["flags"] and reason is None:
+        raise ValueError(f"screening flagged {sid}:{seg['id']} ({', '.join(f['id'] for f in c['flags'])}): inspect each "
+                         "flag's strip, then redo the segment or approve --segment <segment> --reason "
+                         "\"<why each flag is acceptable>\"")
+    if reason is not None:
+        r["approval_note"] = {"reason": reason_text(reason), "flags": [f["id"] for f in c["flags"]]}
     r["approved"] = token
     return put(job, f"state/{sid}-{seg['id']}", r)
 
@@ -666,7 +691,9 @@ def segment_command(command, job, sid, plan, seg, args):
         if not args.generation_id:
             raise ValueError("select-best requires --generation-id and --reason")
         return select_best(job, sid, plan, seg, args.generation_id, args.reason)
-    return {"render": render, "approve": approve}[command](job, sid, plan, seg)
+    if command == "approve":
+        return approve(job, sid, plan, seg, args.reason)
+    return render(job, sid, plan, seg)
 
 
 def source_command(command, job, state, sid, args, selected):
@@ -713,7 +740,7 @@ def main():
     p.add_argument("--only", nargs="*", help="source/segment IDs, or V01 V02 ... for element variants")
     p.add_argument("--accept", help="record the inspected reference's generation ID (refs)")
     p.add_argument("--covers", nargs="*", default=[], help="inventory IDs visible in the accepted reference")
-    p.add_argument("--reason", help="English explanation (redo, select-best)")
+    p.add_argument("--reason", help="English explanation (redo, select-best, or approve despite screening flags)")
     p.add_argument("--redo", action="store_true", help="explicitly redo this segment's reference images")
     args, extra = p.parse_known_args()
     if args.command in ("auth", "login", "runtime"):

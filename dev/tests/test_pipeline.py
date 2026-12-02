@@ -10,6 +10,9 @@ from reskin import pipeline as m
 from reskin.common import probe, video_info
 
 
+
+CLEAN = {'flags': [], 'strips': [], 'timeline': ''}   # screening result of a segment without flags
+
 class PlanTests(unittest.TestCase):
     def test_minimum_segments_and_exact_clock(self):
         for length in (1,47,48,719,720,721,1440,1441,6000):
@@ -77,7 +80,7 @@ class GateTests(unittest.TestCase):
     def prepare_check(self, segment):
         sheet=self.job/f"{segment['id']}.jpg"
         sheet.touch()
-        with patch.object(m.review,'sheets',return_value={'sample_fps':6,'sample_count':12,'sheets':[str(sheet)]}) as pages:
+        with patch.object(m.review,'sheets',return_value={'sample_fps':6,'sample_count':12,'sheets':[str(sheet)]}) as pages,             patch.object(m,'screen_segment',return_value=CLEAN):
             result=m.check(self.job,'S01',self.p,segment)
         return result,pages
 
@@ -98,6 +101,21 @@ class GateTests(unittest.TestCase):
         self.assertFalse(m.approved(self.job,'S01',self.p,s))
         m.approve(self.job,'S01',self.p,s)
         self.assertTrue(m.approved(self.job,'S01',self.p,s))
+
+    def test_screening_flags_need_a_reason_to_approve(self):
+        s=self.p['segments'][1]
+        sheet=self.job/'flagged.jpg'
+        sheet.touch()
+        flagged={'flags':[{'id':'K02-F01','kind':'flicker','frame':7}],'strips':[str(sheet)],'timeline':''}
+        with patch.object(m.review,'sheets',return_value={'sample_fps':6,'sample_count':12,'sheets':[str(sheet)]}),             patch.object(m,'screen_segment',return_value=flagged):
+            m.check(self.job,'S01',self.p,s)
+        with self.assertRaisesRegex(ValueError,'screening flagged S01:K02 \(K02-F01\)'):
+            m.approve(self.job,'S01',self.p,s)
+        with self.assertRaisesRegex(ValueError,'English'):
+            m.approve(self.job,'S01',self.p,s,'可以接受')
+        m.approve(self.job,'S01',self.p,s,'The flash at 0.29 s is the source explosion.')
+        self.assertTrue(m.approved(self.job,'S01',self.p,s))
+        self.assertEqual(m.record(self.job,'S01',s)['approval_note']['flags'],['K02-F01'])
 
     def test_original_footage_boundaries_are_hard_cuts(self):
         game={'original':False}
@@ -240,7 +258,7 @@ class GateTests(unittest.TestCase):
         raw.touch()
         evidence,_=self.prepare_check(s)
         with patch.object(m,'video_info',return_value={'duration':2}),patch.object(m,'ff'),\
-             patch.object(m.review,'sheets',return_value={'sample_fps':6,'sheets':[]}):
+             patch.object(m.review,'sheets',return_value={'sample_fps':6,'sheets':[]}),             patch.object(m,'screen_segment',return_value=CLEAN):
             earlier=m.check(self.job,'S01',self.p,s,generation_id='K02')
             self.assertEqual(earlier['generation_id'],'K02')
             self.assertEqual(m.saved(self.job,'checks/S01-K02'),evidence)

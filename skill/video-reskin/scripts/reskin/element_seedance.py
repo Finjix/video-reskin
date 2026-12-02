@@ -191,7 +191,8 @@ def submission_history(job, ledger, names):
         slot = path.parents[2].name
         record = {"key": request["key"], "source": request["source_sha256"], "slot": slot,
                   "variant": names.get(slot, slot), "range": request["range"]}
-        for generation in [*request.get("failed_generation_ids", []), request.get("generation_id")]:
+        rejected = [entry.get("generation_id") for entry in request.get("history", [])]
+        for generation in [*request.get("failed_generation_ids", []), *rejected, request.get("generation_id")]:
             if generation and generation not in seen:
                 rows.append(record)
                 seen.add(generation)
@@ -290,7 +291,7 @@ def submit(folder, source, segment, count, identity, *, budget_job=None):
     with runtime.locked(str(folder.resolve())):
         state = folder / "request.json"
         previous = read(state) if state.exists() else {}
-        if previous.get("generation_id") and previous.get("status") != "failed":
+        if previous.get("generation_id") and previous.get("status") not in ("failed", "rejected"):
             return previous
         allowance = (budget_job, identity, source["sha256"], folder.parent.parent.name, segment["range"])
         reserve_submission(*allowance, check_only=True)
@@ -309,8 +310,12 @@ def submit(folder, source, segment, count, identity, *, budget_job=None):
                    "generation_id": generation_id, "status": "submitted", "source_sha256": source["sha256"],
                    "input_sha256": sha(clip), "input_frames_24fps": count, "prompt": prompt,
                    "reference_images": [metadata for asset, metadata in prepared]}
-        if previous:
+        if previous.get("failed_generation_ids"):
+            receipt["failed_generation_ids"] = previous["failed_generation_ids"]
+        if previous.get("status") == "failed":
             receipt["failed_generation_ids"] = [*previous.get("failed_generation_ids", []), previous["generation_id"]]
+        if previous.get("history"):
+            receipt["history"] = previous["history"]
         write(state, receipt)
         log(f"Seedance {segment['range']} submitted {receipt['generation_id']}")
         return receipt
@@ -375,3 +380,62 @@ def obtain(folder, source, variant, times, info, *, budget_job=None, submit_only
         return complete(spec[0], receipt)
     with ThreadPoolExecutor(max_workers=min(4, len(requests))) as pool:
         return list(pool.map(collect, zip(specs, requests)))
+
+
+KEPT = ("generation_id", "range", "key", "model", "generation_mode", "raw_sha256", "raw_duration", "width", "height",
+        "input_frames_24fps", "prompt", "source_sha256", "reference_images")
+
+
+def reject(folder, receipt, note):
+    """Keep a reviewed generation's media on record and let the next render submit this interval again."""
+    raw = folder / "model.mp4"
+    name = "".join(c if c.isalnum() or c in "-_" else "_" for c in receipt["generation_id"])
+    kept = folder / f"model-{name}.mp4"
+    if raw.is_file():
+        raw.replace(kept)
+    entry = {k: receipt[k] for k in KEPT if k in receipt}
+    entry.update(raw=str(kept), review_note=note)
+    updated = {**receipt, "status": "rejected", "history": [*receipt.get("history", []), entry]}
+    write(folder / "request.json", updated)
+    return updated
+
+
+def candidates(variant_folder, span):
+    """Every finished generation of this source interval in this variant whose media is still on disk."""
+    found = {}
+    for path in sorted((variant_folder / "seedance").glob("*/request.json")):
+        request = read(path)
+        rows = [*request.get("history", [])]
+        if request.get("status") == "succeeded":
+            rows.append({k: request[k] for k in KEPT if k in request} | {"raw": request.get("raw")})
+        for row in rows:
+            raw = Path(row.get("raw") or "")
+            if (row.get("range") == span and row.get("generation_id") and raw.is_file()
+                    and sha(raw) == row.get("raw_sha256")):
+                found[row["generation_id"]] = row
+    return found
+
+
+def select(folder, identity, segment, chosen, note):
+    """Make a reviewed earlier generation the current result of this interval."""
+    state = folder / "request.json"
+    folder.mkdir(parents=True, exist_ok=True)
+    current = read(state) if state.exists() else {}
+    if current.get("status") == "succeeded" and current.get("generation_id") != chosen["generation_id"]:
+        current = reject(folder, current, "superseded by select-best")
+    history = [row for row in current.get("history", []) if row.get("generation_id") != chosen["generation_id"]]
+    raw = folder / "model.mp4"
+    source = Path(chosen["raw"])
+    if source.resolve() != raw.resolve():
+        import shutil
+        shutil.copyfile(source, raw)
+    if sha(raw) != chosen["raw_sha256"]:
+        raise ValueError("selected generation media changed on disk")
+    receipt = {**{k: v for k, v in chosen.items() if k != "review_note"}, "key": identity,
+               "range": segment["range"], "status": "succeeded", "raw": str(raw), "history": history,
+               "selection": {"mode": "best_available", "reason": note, "from_key": chosen.get("key")}}
+    for field in ("failed_generation_ids",):
+        if current.get(field):
+            receipt[field] = current[field]
+    write(state, receipt)
+    return receipt

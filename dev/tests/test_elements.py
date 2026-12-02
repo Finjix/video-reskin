@@ -64,7 +64,13 @@ class ElementTests(unittest.TestCase):
         uploaded, prompt = self.requests[url.rsplit("/", 1)[-1]]
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if "BOTH_OBJECTS" in prompt or "LEFT_ONLY" in prompt:
+        if "UNCHANGED" in prompt:
+            filters = "null"
+        elif "FLASH" in prompt:
+            # A steady replacement with one bright picture in the middle of the generated clip.
+            filters = ("drawbox=x=0:y=0:w=iw:h=ih:c=red:t=fill,"
+                       "drawbox=x=0:y=0:w=iw:h=ih:c=white:t=fill:enable='eq(n,12)'")
+        elif "BOTH_OBJECTS" in prompt or "LEFT_ONLY" in prompt:
             filters = "drawbox=x=0:y=0:w=iw/2:h=ih:c=red:t=fill"
             if "BOTH_OBJECTS" in prompt:
                 interval = re.search(r"([\d.]+)s to ([\d.]+)s: BOTH_OBJECTS", prompt)
@@ -77,8 +83,17 @@ class ElementTests(unittest.TestCase):
         pipeline.ff(["-i", uploaded, "-vf", filters, "-an", "-c:v", "libx264"], destination)
         return destination
 
-    def action(self, cmd, index=0, at=None):
-        return elements.command(cmd, self.folder, self.state, self.state["variants"][index], at)
+    def action(self, cmd, index=0, at=None, **options):
+        return elements.command(cmd, self.folder, self.state, self.state["variants"][index], at, **options)
+
+    def approve(self, index=0):
+        """Approve every segment, giving the synthetic footage's reason where screening flags a segment."""
+        variant = self.state["variants"][index]
+        report = read(self.folder / "elements" / variant["id"] / "check.json")
+        for row in report["segments"]:
+            note = "Synthetic test fills: the instant color swaps are the intended replacement." if row["flags"] else None
+            self.action("approve", index, segment=f"{variant['id']}:{row['id']}", reason=note)
+        return self.action("approve", index)
 
     def plan(self, variants):
         args = Namespace(command="plan", only=None, segment=None, input=write(self.root / "plan.json",
@@ -118,7 +133,7 @@ class ElementTests(unittest.TestCase):
                 self.assertTrue(all(Path(p).is_file() for p in report["sheets"]))
                 self.assertIn(29, report["frames"])
                 self.assertEqual([r["frames"] for r in report["motion_clips"].values()], [[0, 30]])
-                self.action("approve", index)
+                self.approve(index)
                 delivery = Path(self.action("assemble", index))
                 self.assertEqual(delivery.parent, Path(self.order["output_root"]).resolve())
                 self.assertEqual(delivery.name, ("蓝箱.mp4", "红箱.mp4")[index])
@@ -210,7 +225,7 @@ class ElementTests(unittest.TestCase):
     def test_protected_delivery_and_reference_changes(self):
         self.action("render")
         self.action("check")
-        self.action("approve")
+        self.approve()
         output = Path(self.state["delivery_dir"]) / "蓝箱.mp4"
         output.parent.mkdir(exist_ok=True)
         output.write_bytes(b"unrelated")
@@ -232,7 +247,7 @@ class ElementTests(unittest.TestCase):
         for index in range(2):
             self.action("render", index)
             self.action("check", index)
-            self.action("approve", index)
+            self.approve(index)
         before = self.state
         self.order["variants"][0] = self.variant("蓝箱", "blue case", [[7, 16]], "BLUE_CASE")
         self.plan(self.order["variants"])
@@ -245,7 +260,7 @@ class ElementTests(unittest.TestCase):
     def test_target_selection_and_named_motion_without_regeneration(self):
         before = self.action("render")
         self.action("check")
-        self.action("approve")
+        self.approve()
         selection = {"reason": "The crate crosses the center repeatedly. The furnace stays at the edge.",
                      "frames": {"peak": 12, "early": 1, "repeat": [16, 18]}}
         variant = self.order["variants"][0]
@@ -267,11 +282,12 @@ class ElementTests(unittest.TestCase):
         clip = Path(page["motion_clips"]["crossing"]["video"])
         self.assertEqual([r["frames"] for r in page["motion_clips"].values()], [[0, 7], [7, 13], [13, 30]])
         self.assertEqual(video_info(clip)["frames"], 6)
-        self.action("approve")
+        self.approve()
         clip.write_bytes(b"stale review media")
         with self.assertRaisesRegex(ValueError, "check"):
             self.action("approve")
-        self.assertFalse(self.action("check")["approved"])
+        # Approval follows the generation, as for style segments: rebuilt evidence keeps it.
+        self.assertTrue(self.action("check")["approved"])
         self.assertEqual(video_info(clip)["frames"], 6)
 
     def test_multiple_targets_in_one_seedance_delivery_with_overlaps_and_gaps(self):
@@ -294,7 +310,7 @@ class ElementTests(unittest.TestCase):
         self.assertEqual(read(self.folder / "elements/V01/check.json")["motion_clips"], report["motion_clips"])
         with patch.object(elements.review, "motion_clip", side_effect=AssertionError):
             self.assertEqual(self.action("check")["motion_clips"], report["motion_clips"])
-        self.action("approve")
+        self.approve()
         delivery = Path(self.action("assemble"))
         self.assertEqual(list(delivery.parent.glob("*.mp4")), [delivery])
         rgb = self.pixels(delivery)
@@ -369,6 +385,79 @@ class ElementTests(unittest.TestCase):
                 self.assertAlmostEqual(expected - times[start], actual, delta=.001)
             until = times[end] if end < len(times) else times[0] + video_info(self.original)["duration"]
             self.assertAlmostEqual(video_info(evidence["video"])["duration"], until - times[start], delta=.001)
+
+    def screened(self, prompt):
+        variant = self.variant("屏检", "screened case", [[0, 30]], prompt)
+        self.plan([variant])
+        self.action("render")
+        return self.action("check")
+
+    def test_screening_flags_a_one_frame_flash_with_strips_and_six_samples_per_second(self):
+        report = self.screened("FLASH")
+        [row] = report["segments"]
+        self.assertEqual(row["id"], "K01")
+        self.assertEqual(row["sample_fps"], 6)
+        frames = 0
+        for page in row["sheets"]:
+            self.assertTrue(Path(page).is_file())
+        self.assertEqual(len(row["sheets"]), 1)
+        kinds = {flag["kind"] for flag in row["flags"]}
+        self.assertIn("flicker", kinds)
+        flash = next(flag for flag in row["flags"] if flag["kind"] == "flicker")
+        self.assertIn(flash["frame"], range(13, 18))
+        self.assertTrue(all(Path(p).is_file() for p in row["strips"]))
+        self.assertTrue(any(flash["id"] in Path(p).stem for p in row["strips"]))
+        self.assertTrue(Path(report["timeline"]).is_file())
+        self.assertIn(flash["id"], report["open_flags"])
+        with self.assertRaisesRegex(ValueError, "screening flagged V01:K01"):
+            self.action("approve")
+        with self.assertRaisesRegex(ValueError, "English"):
+            self.action("approve", segment="V01:K01", reason="闪烁可以接受")
+        with self.assertRaisesRegex(ValueError, "--reason applies to one segment"):
+            self.action("approve", reason="Accepted.")
+        self.assertTrue(self.action("approve", segment="V01:K01", reason="The flash is the game's pickup glow.")
+                        ["approved"])
+        self.assertTrue(read(self.folder / "elements/V01/approvals.json")["K01"]["flags"])
+        self.assertTrue(Path(self.action("assemble")).is_file())
+
+    def test_screening_flags_a_replacement_that_never_appears(self):
+        report = self.screened("UNCHANGED")
+        self.assertIn("unchanged", {flag["kind"] for flag in report["segments"][0]["flags"]})
+
+    def test_redo_then_select_best_of_three_generations(self):
+        self.screened("BLUE_CASE")
+        with self.assertRaisesRegex(ValueError, "English"):
+            self.action("redo", segment="V01:K01", reason="重做")
+        for attempt in (2, 3):
+            result = self.action("redo", segment="V01:K01", reason=f"Attempt {attempt - 1} drifts at 0.4 s.")
+            self.assertEqual(result["rejected"], f"generation-{attempt - 1}")
+            with self.assertRaisesRegex(ValueError, "render"):
+                self.action("check")
+            self.assertEqual(self.action("render")["generations"][0]["generation_id"], f"generation-{attempt}")
+        status = self.action("status")
+        self.assertEqual(status["segments"][0]["retries"], 2)
+        with self.assertRaisesRegex(ValueError, "three submissions"):
+            self.action("redo", segment="V01:K01", reason="Still drifting.")
+        with self.assertRaisesRegex(ValueError, "finished generations"):
+            self.action("select-best", segment="V01:K01", generation_id="generation-9", reason="Best.")
+        self.action("check")
+        earlier = self.action("check", segment="V01:K01", generation_id="generation-1")
+        self.assertFalse(earlier["current"])
+        self.assertTrue(Path(earlier["video"]).is_file() and earlier["sheets"])
+        calls = self.submit.call_count
+        self.action("select-best", segment="V01:K01", generation_id="generation-1",
+                    reason="The first version holds its shape best; slight edge shimmer remains.")
+        self.assertEqual(self.action("render")["generations"][0]["generation_id"], "generation-1")
+        self.assertEqual(self.submit.call_count, calls)
+        with self.assertRaisesRegex(ValueError, "approve"):
+            self.action("assemble")
+        self.assertTrue(self.action("check")["approved"])
+        self.assertTrue(Path(self.action("assemble")).is_file())
+
+    def test_select_best_waits_until_the_retries_are_used(self):
+        self.screened("BLUE_CASE")
+        with self.assertRaisesRegex(ValueError, "redo it instead"):
+            self.action("select-best", segment="V01:K01", generation_id="generation-1", reason="Best so far.")
 
 
 if __name__ == "__main__":

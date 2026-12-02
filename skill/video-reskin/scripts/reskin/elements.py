@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
-from reskin import element_seedance, elements_review as review, runtime
+from reskin import element_seedance, elements_review as review, runtime, screening
 from reskin.common import FFMPEG, FFPROBE, digest, probe, read, run, sha, video_info, write
 
 
@@ -261,17 +261,27 @@ def check_clock(times, path):
 
 def render(job, source, variant, key, output, *, submit_only=False):
     original = Path(source["path"])
+    times = packet_times(original)
+    if variant["ranges"][-1][1] > len(times) or any(i >= len(times) for i in variant["review_frames"]):
+        raise ValueError("range or review frame exceeds source frame count")
+    generations = element_seedance.obtain(output.parent, source, variant, times, video_info(original), budget_job=job,
+                                          submit_only=submit_only)
+    if submit_only:
+        return None
+    checksum = compose(source, variant, generations, output)
+    receipt = {"key": key, "sha256": checksum, "video": str(output), "generations": generations}
+    write(job / "elements" / variant["id"] / "render.json", receipt)
+    return receipt
+
+
+def compose(source, variant, generations, output):
+    """Overlay each generation on the original during its target frames, keeping the original clock and audio."""
+    original = Path(source["path"])
     info = video_info(original)
     streams = probe(original)
     video = next(s for s in streams["streams"] if s["codec_type"] == "video")
     times = packet_times(original)
-    if variant["ranges"][-1][1] > len(times) or any(i >= len(times) for i in variant["review_frames"]):
-        raise ValueError("range or review frame exceeds source frame count")
     start = float(video.get("start_time", 0)) - float(streams["format"].get("start_time", 0))
-    generations = element_seedance.obtain(output.parent, source, variant, times, info, budget_job=job,
-                                          submit_only=submit_only)
-    if submit_only:
-        return None
     inputs = ["-threads:v", "3", "-i", original]
     graph_parts = []
     previous = "0:v:0"
@@ -317,9 +327,7 @@ def render(job, source, variant, key, output, *, submit_only=False):
             raise ValueError("rendered video duration differs from source")
         checksum = sha(partial)
         partial.replace(output)
-    receipt = {"key": key, "sha256": checksum, "video": str(output), "generations": generations}
-    write(job / "elements" / variant["id"] / "render.json", receipt)
-    return receipt
+    return checksum
 
 
 def sample_frames(variant, times):
@@ -416,7 +424,154 @@ def publish(output, delivery, checksum, prior):
                 os.link(partial, delivery)
 
 
-def command(action, job, state, variant, at=None, *, submit_only=False):
+OUTSIDE_LEVEL = 16             # block difference in frames that should be the untouched original
+WIDE_CHANGE = 0.6              # share of the picture changed: the edit reached beyond the target
+
+
+def owners(variant, count):
+    """The segment whose generation supplies each frame, or -1 where the original shows."""
+    owner = [-1] * count
+    for index, segment in enumerate(variant["seedance"]["segments"]):
+        a, b = segment["range"]
+        for lo, hi in variant["ranges"]:
+            for n in range(max(a, lo), min(b, hi, count)):
+                owner[n] = index
+    return owner
+
+
+def joins(owner):
+    """Frames whose picture comes from a different source than the frame before."""
+    return [n for n in range(1, len(owner)) if owner[n] != owner[n - 1]]
+
+
+def join_segment(owner, n):
+    return owner[n] if owner[n] >= 0 else owner[n - 1]
+
+
+def segment_ids(variant):
+    return [f"K{i:02d}" for i in range(1, len(variant["seedance"]["segments"]) + 1)]
+
+
+def segment_index(variant, segment):
+    if segment is None:
+        return None
+    ids = segment_ids(variant)
+    name = segment.split(":", 1)[-1]
+    if name not in ids:
+        raise ValueError(f"unknown segment {segment}; {variant['id']} has {', '.join(ids)}")
+    return ids.index(name)
+
+
+def segment_token(variant, index, generations, review_key):
+    """Approval follows the generation, its frames and the generation it joins, like style segments."""
+    segments = variant["seedance"]["segments"]
+    a, b = segments[index]["range"]
+    previous = generations[index - 1]["generation_id"] if index and segments[index - 1]["range"][1] == a else None
+    spans = [[max(a, lo), min(b, hi)] for lo, hi in variant["ranges"] if lo < b and a < hi]
+    return digest([generations[index]["generation_id"], previous, [a, b], spans, review_key])
+
+
+def runs(frames):
+    result = []
+    for n in frames:
+        if result and n == result[-1][-1] + 1:
+            result[-1].append(n)
+        else:
+            result.append([n])
+    return result
+
+
+def element_flags(variant, stats, owner):
+    """Screening flags for each segment: flicker and jumps at joins, a replacement that is barely visible,
+    drops out for a moment, spreads suddenly or covers most of the picture, and changes where no target is."""
+    count = len(owner)
+    cells = stats["grid"][0] * stats["grid"][1]
+    changed, peak_block = stats["changed"], stats["peak_block"]
+    segments = variant["seedance"]["segments"]
+    result, thresholds = {i: [] for i in range(len(segments))}, {}
+    seams = joins(owner)
+
+    def flag(i, kind, frames, frame, score, block, note):
+        result[i].append({"kind": kind, "frames": frames, "frame": frame, "score": score, "block": block, "note": note})
+
+    for i, segment in enumerate(segments):
+        a, b = segment["range"]
+        own = [n for n in seams if join_segment(owner, n) == i]
+        flicker, thresholds[i] = screening.flicker_flags(stats, sorted(set(range(a, min(b, count))) | set(own)), own)
+        result[i].extend(flicker)
+        for span in runs([n for n in range(a, min(b, count)) if owner[n] == i]):
+            values = [changed[n] for n in span]
+            level = screening.median(values)
+            middle = span[len(span) // 2]
+            if level < max(2, cells * .004):
+                flag(i, "unchanged", [span[0], span[-1] + 1], middle, level, peak_block[middle],
+                     "the replacement is barely visible against the source in this span")
+                continue
+            if level > WIDE_CHANGE * cells:
+                flag(i, "wide-change", [span[0], span[-1] + 1], middle, level, peak_block[middle],
+                     "most of the picture differs from the source: check the protagonist, cash, text and background")
+            drops, spreads = {}, {}
+            for k, n in enumerate(span):
+                before, after = values[max(0, k - 12):k], values[k + 1:k + 13]
+                if len(before) < 3 or len(after) < 3:
+                    continue
+                low = min(screening.median(before), screening.median(after))
+                high = max(screening.median(before), screening.median(after))
+                if low >= max(6, cells * .01) and values[k] < .35 * low:
+                    drops[n] = low - values[k]
+                if values[k] > 2.5 * high and values[k] - high >= .05 * cells:
+                    spreads[n] = values[k] - high
+            for first, last, top in screening.group(drops):
+                flag(i, "dropout", [first, last + 1], top, drops[top], peak_block[max(span[0], first - 2)],
+                     "the replacement fades or the original shows through for a moment")
+            for first, last, top in screening.group(spreads):
+                flag(i, "spread", [first, last + 1], top, spreads[top], peak_block[top],
+                     "the change spreads far beyond its usual area for a moment")
+    outside = {n: stats["peak"][n] for n in range(count) if owner[n] < 0 and stats["peak"][n] > OUTSIDE_LEVEL}
+    for first, last, top in screening.group(outside):
+        home = min(range(len(segments)), key=lambda i: 0 if segments[i]["range"][0] <= top < segments[i]["range"][1]
+                   else min(abs(top - segments[i]["range"][0]), abs(top - segments[i]["range"][1])))
+        flag(home, "outside-change", [first, last + 1], top, outside[top], peak_block[top],
+             "a frame without an active target differs from the source")
+    return result, thresholds
+
+
+def screen(source, video, times, size, folder):
+    path = folder / "screening.json"
+    if path.is_file():
+        stats = read(path)
+        if len(stats.get("changed", [])) == len(times):
+            return stats
+    stats = screening.block_stats(source, 0, video, 0, len(times), size, folder / "screening")
+    write(path, stats)
+    return stats
+
+
+def segment_review(source, video, variant, times, size, stats, owner, flags, index, folder, labels):
+    """Six samples per second of the whole generated interval, plus frame-by-frame strips of every flag and join."""
+    a, b = variant["seedance"]["segments"][index]["range"]
+    name = f"K{index + 1:02d}"
+    flags = screening.number(flags, name + "-")
+    own = [n for n in joins(owner) if join_segment(owner, n) == index]
+    frames = sorted(periodic_frames(times, a, b, 1 / screening.SAMPLE_FPS))
+    sheets = screening.triplet_sheets(source, video, frames, labels, size, folder / f"{name}-sheets")
+    events = screening.strip_events(flags, own, stats, name + "-")
+    strips = screening.strips(source, 0, video, 0, events, labels, size, stats["grid"], folder / f"{name}-strips")
+    return {"id": name, "range": [a, b], "sample_fps": screening.SAMPLE_FPS, "sheets": sheets, "joins": own,
+            "flags": flags, "strips": strips}
+
+
+def frame_labels(times):
+    return [f"#{n} {t:.2f}s" for n, t in enumerate(times)]
+
+
+def reason_note(reason):
+    from reskin.pipeline import reason_text
+    return reason_text(reason)
+
+
+def command(action, job, state, variant, at=None, *, submit_only=False, segment=None, reason=None,
+            generation_id=None):
     """Run one element command for one variant. submit_only (refs and render) only submits the generations."""
     if "seedance" not in variant:
         raise ValueError("this variant has no Seedance plan: submit it again with plan --input")
@@ -462,53 +617,156 @@ def command(action, job, state, variant, at=None, *, submit_only=False):
     review_folder = folder / "review" / (review_key[:12] + "-" + str(receipt.get("sha256", ""))[:12])
     motion = motion_ranges(variant)
     prior_clips = checks.get("motion_clips", {})
-    checked = (current and checks.get("render_sha256") == receipt["sha256"] and checks.get("key") == review_key
-               and checks.get("sheets") and all(Path(p).is_file() for p in checks["sheets"])
-               and all(motion_valid(prior_clips.get(name, {}), span, motion_path(review_folder, span))
-                       for name, span in motion.items()))
-    approved = bool(checked and checks.get("approved"))
+    segments = variant["seedance"]["segments"]
+    ids = segment_ids(variant)
+    index = segment_index(variant, segment)
+    rows = checks.get("segments", [])
+    checked = bool(current and checks.get("render_sha256") == receipt["sha256"] and checks.get("key") == review_key
+                   and checks.get("sheets") and all(Path(p).is_file() for p in checks["sheets"])
+                   and all(motion_valid(prior_clips.get(name, {}), span, motion_path(review_folder, span))
+                           for name, span in motion.items())
+                   and [row.get("id") for row in rows] == ids and Path(checks.get("timeline", "")).is_file()
+                   and [row.get("generation_id") for row in rows] == [g["generation_id"] for g in receipt["generations"]]
+                   and all(Path(p).is_file() for row in rows for p in [*row["sheets"], *row["strips"]]))
+    approvals_path = folder / "approvals.json"
+    approvals = read(approvals_path) if approvals_path.exists() else {}
+    generations = receipt.get("generations", []) if current else []
+    tokens = [segment_token(variant, i, generations, review_key) if current else None for i in range(len(segments))]
+
+    def segment_ok(i):
+        entry = approvals.get(ids[i], {})
+        return bool(current and (entry.get("token") == tokens[i]
+                                 or (entry.get("select_best") and entry["select_best"] == generations[i]["generation_id"])))
+
+    approved = bool(checked and all(segment_ok(i) for i in range(len(segments))))
     if action == "status":
         requests = []
-        for index, segment in enumerate(variant["seedance"]["segments"], 1):
-            identity = element_seedance.signature(source, segment)
-            state_file = element_seedance.segment_folder(folder, index, identity) / "request.json"
+        for number, part in enumerate(segments, 1):
+            identity = element_seedance.signature(source, part)
+            state_file = element_seedance.segment_folder(folder, number, identity) / "request.json"
             request = read(state_file) if state_file.is_file() else {}
-            requests.append({"range": segment["range"], "status": request.get("status", "waiting"),
-                             "generation_id": request.get("generation_id")})
+            requests.append({"segment": ids[number - 1], "range": part["range"],
+                             "status": request.get("status", "waiting"), "generation_id": request.get("generation_id"),
+                             "approved": segment_ok(number - 1),
+                             "retries": len(request.get("history", []))})
         return {"element": variant["element"], "replacement": variant["replacement"],
-                **selection, "rendered": current, "checked": bool(checked), "approved": approved,
+                **selection, "rendered": current, "checked": checked, "approved": approved,
                 "segments": requests, "generation_ids": [r["generation_id"] for r in requests if r["generation_id"]]}
     if not current:
         raise ValueError("run render for the current source and replacement asset first")
     if action == "check":
         info = video_info(output)
         times = playback_times(output)
-        if at is None:
-            frames = sample_frames(variant, times)
-            if any(end > len(times) for start, end in motion.values()):
-                raise ValueError("motion_review interval exceeds source frame count")
-        else:
+        size = (info["width"], info["height"])
+        if at is not None:
             if not times[0] <= at < times[0] + info["duration"]:
                 raise ValueError("--at must be within the source duration")
-            frames = [frame_near(times, at)]
-        evidence = review.element_sheets(source["path"], output, frames, times, review_folder,
-                                         full_size=at is not None)
-        if at is not None:
-            return evidence
+            return review.element_sheets(source["path"], output, [frame_near(times, at)], times, review_folder,
+                                         full_size=True)
+        labels = frame_labels(times)
+        if generation_id is not None:
+            if index is None:
+                raise ValueError("--generation-id requires --segment V01:Kxx")
+            found = element_seedance.candidates(folder, segments[index]["range"])
+            if generation_id not in found:
+                raise ValueError(f"{ids[index]} has finished generations {', '.join(found) or 'none'}")
+            alternative = [dict(g) for g in generations]
+            alternative[index] = {**alternative[index], **found[generation_id]}
+            alt_folder = folder / "review" / f"alt-{ids[index]}-{digest([generation_id, key])[:12]}"
+            alt = alt_folder / "render.mp4"
+            if not alt.is_file():
+                compose(source, variant, alternative, alt)
+            stats = screen(source["path"], alt, times, size, alt_folder)
+            owner = owners(variant, len(times))
+            flagged, _ = element_flags(variant, stats, owner)
+            row = segment_review(source["path"], alt, variant, times, size, stats, owner, flagged[index], index,
+                                 alt_folder, labels)
+            return {"generation_id": generation_id, "video": str(alt), "current": generation_id == generations[index]
+                    ["generation_id"], **row}
+        frames = sample_frames(variant, times)
+        if any(end > len(times) for start, end in motion.values()):
+            raise ValueError("motion_review interval exceeds source frame count")
+        evidence = review.element_sheets(source["path"], output, frames, times, review_folder)
         if motion:
             evidence["motion_clips"] = motion_evidence(source["path"], output, motion, times, info, review_folder,
                                                       prior_clips)
-        report = {**evidence, **selection, "key": review_key, "render_sha256": receipt["sha256"], "approved": approved,
-                  "element": variant["element"], "replacement": variant["replacement"], "video": str(output),
-                  "generation_ids": [r["generation_id"] for r in receipt["generations"]]}
+        owner = owners(variant, len(times))
+        stats = screen(source["path"], output, times, size, review_folder)
+        flagged, thresholds = element_flags(variant, stats, owner)
+        rows = []
+        for i in range(len(segments)):
+            row = segment_review(source["path"], output, variant, times, size, stats, owner, flagged[i], i,
+                                 review_folder, labels)
+            row.update(generation_id=generations[i]["generation_id"], token=tokens[i], approved=segment_ok(i))
+            rows.append(row)
+        flags = [f for row in rows for f in row["flags"]]
+        evidence["timeline"] = screening.timeline(stats, variant["ranges"], joins(owner), flags, labels,
+                                                  review_folder / "timeline.png", threshold=min(thresholds.values()))
+        report = {**evidence, **selection, "key": review_key, "render_sha256": receipt["sha256"],
+                  "approved": all(row["approved"] for row in rows), "element": variant["element"],
+                  "replacement": variant["replacement"], "video": str(output),
+                  "generation_ids": [g["generation_id"] for g in generations], "segments": rows,
+                  "open_flags": [f["id"] for row in rows if not row["approved"] for f in row["flags"]]}
         write(checks_path, report)
         return report
     if action == "approve":
         if not checked:
             raise ValueError("run check and inspect its source/result pairs before approving")
-        checks["approved"] = True
-        write(checks_path, checks)
-        return {"approved": True}
+        if reason is not None and index is None:
+            raise ValueError("--reason applies to one segment: approve --segment V01:Kxx --reason ...")
+        note = reason_note(reason) if reason is not None else None
+        waiting = []
+        for i in range(len(segments)) if index is None else [index]:
+            flags = rows[i]["flags"]
+            if segment_ok(i) and note is None:
+                continue
+            if flags and note is None:
+                waiting.append(f"{variant['id']}:{ids[i]} ({', '.join(f['id'] for f in flags)})")
+                continue
+            approvals[ids[i]] = {"token": tokens[i], "generation_id": generations[i]["generation_id"],
+                                 **({"flags": [f["id"] for f in flags], "reason": note} if note else {})}
+        write(approvals_path, approvals)
+        if waiting:
+            raise ValueError("screening flagged " + "; ".join(waiting) + ": inspect each flag's strip, then redo the "
+                             "segment or approve --segment <segment> --reason \"<why each flag is acceptable>\"")
+        return {"approved": all(segment_ok(i) for i in range(len(segments))),
+                "segments": {ids[i]: segment_ok(i) for i in range(len(segments))}}
+    if action in ("redo", "select-best"):
+        if index is None or reason is None or (action == "select-best") != bool(generation_id):
+            raise ValueError("redo takes --segment and --reason; select-best also takes --generation-id")
+        note = reason_note(reason)
+        part = segments[index]
+        identity = element_seedance.signature(source, part)
+        part_folder = element_seedance.segment_folder(folder, index + 1, identity)
+        request = read(part_folder / "request.json") if (part_folder / "request.json").is_file() else {}
+        try:
+            element_seedance.reserve_submission(job, identity, source["sha256"], variant["id"], part["range"],
+                                                check_only=True)
+            exhausted = False
+        except ValueError:
+            exhausted = True
+        if action == "redo":
+            if request.get("status") != "succeeded":
+                raise ValueError("render this segment before redoing it")
+            if exhausted:
+                raise ValueError(f"{ids[index]} used its three submissions (initial edit and two retries): compare "
+                                 "them with check --segment <segment> --generation-id <id> and use select-best")
+            element_seedance.reject(part_folder, request, note)
+            result = {"segment": ids[index], "rejected": request["generation_id"], "next": "render, then check"}
+        else:
+            if not exhausted:
+                raise ValueError("select-best applies once the segment's three submissions are used; redo it instead")
+            found = element_seedance.candidates(folder, part["range"])
+            if generation_id not in found:
+                raise ValueError(f"{ids[index]} has finished generations {', '.join(found) or 'none'}")
+            element_seedance.select(part_folder, identity, part, found[generation_id], note)
+            result = {"segment": ids[index], "selected": generation_id, "next": "render, then check"}
+        receipt_path.unlink(missing_ok=True)
+        approvals.pop(ids[index], None)
+        if action == "select-best":
+            approvals[ids[index]] = {"select_best": generation_id, "reason": note}
+        write(approvals_path, approvals)
+        return result
     if action == "assemble":
         if not approved:
             raise ValueError("inspect check results and approve the current variant before delivery")
@@ -528,10 +786,10 @@ def command(action, job, state, variant, at=None, *, submit_only=False):
 
 def dispatch(args, job, state):
     """Report each selected source or variant, allowing unrelated variants to finish independently."""
-    style_options = any(getattr(args, name, None) for name in
-                        ("segment", "accept", "covers", "reason", "redo", "generation_id"))
+    style_options = any(getattr(args, name, None) for name in ("accept", "covers", "redo"))
+    review_options = {name for name in ("segment", "reason", "generation_id") if getattr(args, name, None)}
     if args.command == "plan":
-        if args.only or style_options or args.at is not None:
+        if args.only or style_options or review_options or args.at is not None:
             raise ValueError("elements plan takes --input with the job's variants")
         if args.input:
             from reskin import job as jobs
@@ -547,10 +805,22 @@ def dispatch(args, job, state):
                          for v in state["variants"])}, ensure_ascii=False))
         return
     survey = args.command in ("analyze", "survey")
-    if not survey and args.command not in ("refs", "render", "check", "approve", "assemble", "status"):
-        raise ValueError("elements uses analyze/survey, plan, refs, render, check, approve and assemble")
+    if not survey and args.command not in ("refs", "render", "check", "approve", "redo", "select-best", "assemble",
+                                            "status"):
+        raise ValueError("elements uses analyze/survey, plan, refs, render, check, approve, redo, select-best and assemble")
     if style_options or args.input:
         raise ValueError("elements accepts --only to select variant IDs, or source IDs for analyze/survey")
+    allowed = {"check": {"segment", "generation_id"}, "approve": {"segment", "reason"}, "redo": {"segment", "reason"},
+               "select-best": {"segment", "reason", "generation_id"}}.get(args.command, set())
+    if review_options - allowed:
+        raise ValueError(f"{args.command} does not take --{', --'.join(sorted(review_options - allowed)).replace('_', '-')}")
+    if args.command in ("redo", "select-best") and not args.segment:
+        raise ValueError(f"{args.command} requires --segment V01:Kxx")
+    if args.segment:
+        owner = args.segment.split(":", 1)[0]
+        if ":" not in args.segment or (args.only and set(args.only) != {owner}):
+            raise ValueError("--segment names one variant's segment, such as V01:K02")
+        args.only = [owner]
     if args.at is not None and args.command not in ("survey", "check"):
         raise ValueError("--at applies to survey or check")
     items = state["sources" if survey else "variants"]
@@ -591,7 +861,8 @@ def dispatch(args, job, state):
                                                    full_size=args.at is not None)
             else:
                 with nullcontext() if args.command == "status" else runtime.locked(str(job / "elements" / key)):
-                    result = command(args.command, job, state, item, args.at)
+                    result = command(args.command, job, state, item, args.at, segment=args.segment,
+                                     reason=args.reason, generation_id=args.generation_id)
             print(json.dumps({"source" if survey else "variant": key, "result": result}, ensure_ascii=False))
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             errors.append(f"{key}: {exc}")
