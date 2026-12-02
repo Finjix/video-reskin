@@ -26,6 +26,45 @@ BANKNOTES = re.compile(r"钞票|鈔票|纸币|紙幣|现钞|現鈔|现金|現金
                        r"\b(?:stack|bundle|pile)s? of (?:green )?money\b", re.I)
 FROZEN = re.compile(r"冰冻|冰封|冰壳|覆冰|结冰|凍結|冻结|霜冻|(?:冻|凍)(?:木|肉|鱼|魚|鸡|雞|虾|蝦|牛|羊|猪|豬)|"
                     r"\bfrozen\b|\bice[- ](?:encased|covered|crusted|coated|wrapped)|\bfrost[- ]covered", re.I)
+PROTAGONIST = re.compile(r"主角|主人公|主角色|玩家角色|玩家人物|玩家|操控的角色|操控角色|"
+                         r"\bprotagonists?\b|\bplayer(?:[- ]controlled)?(?: characters?| avatars?)?\b|"
+                         r"\bmain characters?\b|\bheroe?s?\b|\bavatars?\b", re.I)
+MECHANICAL = re.compile(r"机械|機械|机器|機器|机甲|機甲|无人机|無人機|齿轮|齒輪|发动机|發動機|引擎|马达|馬達|电机|電機|"
+                        r"液压|液壓|传动|傳動|活塞|涡轮|渦輪|轴承|軸承|履带|履帶|螺旋桨|螺旋槳|发条|發條|"
+                        r"电路|電路|电子|電子|芯片|晶片|电脑|電腦|"
+                        r"\brobot|\bmecha?\b|\bmachine|\bmechani[cs]|\bgear(?:s|box(?:es)?|wheels?)?\b|\bcog(?:wheel)?s?\b|\bengines?\b|"
+                        r"\bmotori?[sz]?e?d?\b|\bhydraulic|\bpistons?\b|\bturbines?\b|\bcircuit|\belectronic|"
+                        r"\bdrones?\b|\bandroids?\b|\bcyborgs?\b|\bclockwork\b|\bservos?\b|\bcaterpillar tracks?\b", re.I)
+OUTFIT = re.compile(r"工具|服装|服裝|衣服|衣物|帽子|头盔|頭盔|武器|斧头|斧頭|斧子|锄头|鋤頭|镐|鎬|身体|身體|模型|皮肤|皮膚|"
+                    r"\b(?:tools?|clothes|clothing|outfits?|hats?|helmets?|weapons?|axes?|pickaxes?|hoes?|"
+                    r"body|model|skin)\b", re.I)
+NOT_MECHANICAL = re.compile(r"(?:非|无|無|不带|不帶|没有|沒有)(?:任何)?(?:机械|機械)|\bnon[- ]?mechanical\b|"
+                            r"\bno (?:moving |mechanical )?(?:parts|mechanisms?)\b", re.I)
+
+
+def head_noun(text):
+    """Strip modifiers so "主角背上的木料" or "logs carried by the player" names the carried object."""
+    name = unicodedata.normalize("NFKC", text).strip()
+    name = re.split(r"\s+(?:next to|beside|near|behind|under|carried|held|used|worn|ridden|driven|"
+                    r"of|on|in|at|by|with|for|from)\b", name, maxsplit=1, flags=re.I)[0]
+    name = re.sub(r"^.*['’]s\s+", "", name)
+    return re.split(r"(?:旁边|旁邊|旁|周围|周圍)?的", name)[-1]
+
+
+def protect_protagonist(targets, label):
+    for target in targets:
+        head = head_noun(target["element"])
+        if PROTAGONIST.search(head) or (PROTAGONIST.search(target["element"]) and OUTFIT.search(head)):
+            raise ValueError(f"{label}: the protagonist is protected; select a different target")
+
+
+def forbid_mechanical(targets, label):
+    for target in targets:
+        design = NOT_MECHANICAL.sub(" ", target["replacement"] + " " + target.get("replacement_key", ""))
+        found = MECHANICAL.search(unicodedata.normalize("NFKC", design))
+        if found:
+            raise ValueError(f"{label}: mechanical replacements are not allowed ({found.group(0)!r}); "
+                             "choose a non-mechanical design")
 
 
 def protect_banknotes(targets, label):
@@ -96,6 +135,8 @@ def distinct_replacements(rows):
     for row in rows:
         targets = row.get("targets", [row])
         protect_banknotes(targets, row["id"])
+        protect_protagonist(targets, row["id"])
+        forbid_mechanical(targets, row["id"])
         frozen_only.append(all(FROZEN.search(t["replacement"] + " " + t.get("replacement_key", "")) for t in targets))
         for target in targets:
             for label in (target["replacement"], target.get("replacement_key", target["replacement"])):

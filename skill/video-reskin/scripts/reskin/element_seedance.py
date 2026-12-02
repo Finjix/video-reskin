@@ -13,6 +13,7 @@ from reskin.common import FFMPEG, ROOT, digest, log, read, run, sha, video_info,
 MODEL = lumos.VIDEO_MODEL
 RESOLUTION = lumos.VIDEO_RESOLUTION
 CASH_GUIDANCE = read(ROOT / "assets/prompts.json")["banknotes"]
+PROTAGONIST_GUIDANCE = read(ROOT / "assets/prompts.json")["protagonist"]
 
 
 def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, targets=()):
@@ -40,7 +41,8 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
             design = " + ".join(t["replacement"] for t in targets
                                 if any(lo < span[1] and span[0] < hi for lo, hi in t["ranges"]))
             edit = (f"Edit this gameplay still in its original art style. Target design: {design}. {description} "
-                    "Keep camera, other objects, character and interface in place. " + CASH_GUIDANCE)
+                    "Keep camera, other objects, character and interface in place. " + CASH_GUIDANCE
+                    + " " + PROTAGONIST_GUIDANCE)
             key = digest([source["sha256"], frame, edit, IMAGE_MODEL, "2K", "medium"])
             output = str((job / "elements" / "references" / key / "result.png").resolve())
             recipes[output] = {"frame": frame, "prompt": edit, "model": IMAGE_MODEL}

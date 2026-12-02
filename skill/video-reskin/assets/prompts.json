@@ -1,6 +1,7 @@
 {
   "continuation": "Start from Image 1.",
   "banknotes": "Preserve all original banknotes, including paper stacks on the payout pad, carried cash, flying or spent notes, and the HUD icon. Match their paper shape, original color, locations, count, timing and motion to the input. Keep a vacant payout pad vacant.",
+  "protagonist": "Keep the player character exactly as in the input: same model, body shape, face, hair, clothing, colors, held tools, pose, motion and layering in front of or behind other objects.",
   "styles": {
     "realistic": {
       "target": "Realistic materials on all game content; logos, text, numbers and HUD labels unchanged.",
