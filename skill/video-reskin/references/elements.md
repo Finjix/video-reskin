@@ -4,12 +4,14 @@
 
 ## 选目标与设计替代物
 
-比较几个候选的出现次数、首次清楚入镜时间、占屏大小、累计可见时间，以及被截断或遮挡的程度。优先选成堆的货物、来回经过画面的车队、占据前景的大件；单个物体也可入选，例如开场占大半画面的主角座驾。晚出现、常在画面边缘只露一角的机器，优先级低于从开场贯穿加工、搬运和销售的物资。用 `target_selection` 记下与备选对象的比较理由，以及最早清楚可见、变化最明显、再次出现的帧。
+比较几个候选的出现次数、首次清楚入镜时间、占屏大小、累计可见时间，以及被截断或遮挡的程度。优先选成堆的货物、来回经过画面的车队、占据前景的大件；单个物体也可入选，例如开场占大半画面的大件货箱。晚出现、常在画面边缘只露一角的机器，优先级低于从开场贯穿加工、搬运和销售的物资。用 `target_selection` 记下与备选对象的比较理由，以及最早清楚可见、变化最明显、再次出现的帧。
 
-把设计落实到可见结构，例如青竹的管壁、竹节与空心切面，或翻斗车厢的铆钉、斜侧板与翻转轴。先确认手机大小下能辨认轮廓、截面、部件或堆叠方式，再用配色和纹理加强差异。用户指定了品种、结构或配色时照做。替换后仍要讲得通：角色能拿起、加工、装载并交付这种物资。
+把设计落实到可见结构，例如青竹的管壁、竹节与空心切面，或藤编货筐的编织纹理、粗藤筐沿与提手。先确认手机大小下能辨认轮廓、截面、部件或堆叠方式，再用配色和纹理加强差异。用户指定了品种、结构或配色时照做。替换后仍要讲得通：角色能拿起、加工、装载并交付这种物资。
 
+- **主角不替换。** 玩家操控的主角（角色模型、外形、服装、手持工具和动作）始终保持原片样子，不能作为替换目标，也不能被改形或改色；替代物与主角交叠时，保持原片的轮廓和前后遮挡关系。每条生成提示词都要写明保留主角原貌。
+- **不换成机械。** 替代物不能是机械类元素，包括机器、机器人、机甲、齿轮、发动机、传动或液压结构、电子设备等带机械结构的造型。即使原元素本身是车辆或机器，也换成非机械的替代物（如藤编货筐、木箱、竹筒、果蔬、石料）。
 - **钞票不替换。** 地上的纸币、交付台上的钱捆、角色背负的钱叠、消费时飞散的钞票和金额界面，都保留原片的外形、颜色、数量变化和运动；参考图保持原片当时的现金状态，包括清空后的货台。即使钞票与目标共用背运、掉落或拾取动作，也只改选中的物资。工单会拒绝以钞票为目标，每条生成提示词也会附带保留钞票的说明。
-- **冰冻版**沿用原模型，在表面包一层手机上能看清厚度的冰：冻木透过冰层仍能看见树皮和年轮，冻肉保留原来的形状和切面，冰层随物体一起搬运、掉落和转弯。参考图和 Seedance 提示词用同一种处理。多版批次里至少有一版是非冰冻造型（如空心竹束、带铆钉的木箱），否则工单会被拒绝。
+- **冰冻版**沿用原模型，在表面包一层手机上能看清厚度的冰：冻木透过冰层仍能看见树皮和年轮，冻肉保留原来的形状和切面，冰层随物体一起搬运、掉落和转弯。参考图和 Seedance 提示词用同一种处理。多版批次里至少有一版是非冰冻造型（如空心竹束、粗麻布袋），否则工单会被拒绝。
 - **各版造型不重复。** 一次交付多个版本时，每种替代造型只给一份成片，换个称呼也算重复。工单按替代物描述和可选的 `replacement_key` 查重（统一全半角、大小写并去掉空白），同义名请用同一个 `replacement_key`。最后看参考图复核实际外观。
 
 ## 建工单与勘察
@@ -42,7 +44,7 @@
   "variants": [
     {
       "source": "S01",
-      "name": "青竹和铆钉翻斗_竖版",
+      "name": "青竹和藤编货筐_竖版",
       "targets": [
         {
           "element": "原木和加工后的木段",
@@ -56,7 +58,7 @@
         },
         {
           "element": "运货车斗",
-          "replacement": "有斜侧板和翻转轴的铆钉翻斗",
+          "replacement": "带粗藤筐沿和提手的藤编大货筐",
           "ranges": [[425, 525]],
           "target_selection": {"frames": {"与货物交叠": 461}}
         }
@@ -64,9 +66,9 @@
       "seedance": {
         "stages": [
           {"range": [0, 180], "reference_frame": 24, "reference_prompt": "Give the harvested logs thick hollow bamboo walls and raised nodes.",
-           "prompt": "Replace the original logs with thick hollow bamboo. Keep the visible nodes and tube walls through the cut. Preserve camera movement, tools and text."},
-          {"range": [300, 525], "references": ["D:/work/ref/bamboo-stack.png", "D:/work/ref/tipper.png"],
-           "prompt": "Show hollow bamboo from pickup through loading. When the truck arrives, give it a riveted tipper bed with sloping sides. Preserve the order of the actor, load, rails and bed as they overlap."}
+           "prompt": "Replace the original logs with thick hollow bamboo. Keep the visible nodes and tube walls through the cut. Keep the player character unchanged. Preserve camera movement, tools and text."},
+          {"range": [300, 525], "references": ["D:/work/ref/bamboo-stack.png", "D:/work/ref/rattan-basket.png"],
+           "prompt": "Show hollow bamboo from pickup through loading. When the truck arrives, replace its cargo bed with a large woven rattan basket with a thick rim and handles. Keep the player character unchanged. Preserve the order of the actor, load, rails and bed as they overlap."}
         ]
       },
       "motion_review": {"加工全程": [0, 180], "拾取至装车退场": [295, 530]}
@@ -80,7 +82,7 @@
       "seedance": {
         "stages": [
           {"range": [300, 366], "references": ["D:/work/ref/cooler.png"],
-           "prompt": "Replace the wooden crate with the blue insulated cooler shown in the reference, including metal latches and a thick lid. Preserve its motion and the foreground occlusions."}
+           "prompt": "Replace the wooden crate with the blue insulated cooler shown in the reference, including metal latches and a thick lid. Keep the player character unchanged. Preserve its motion and the foreground occlusions."}
         ]
       },
       "review_frames": [341],
@@ -91,7 +93,7 @@
 ```
 
 - **目标。** 多目标用 `targets` 逐个登记，各自的 `ranges` 省略时继承版级 `ranges`；单目标直接写版级 `element`、`replacement` 和 `ranges`。一份计划输出一条命名成片。
-- **阶段。** `seedance.stages` 按动作写原生帧范围、英文 `prompt` 和参考图，合起来正好覆盖目标区间。提示词写明原对象、替代物结构、整段动作中的变化，以及要保留的镜头、角色、文字和遮挡；两个目标同框时分别说明结构、相互遮挡和出现时间。
+- **阶段。** `seedance.stages` 按动作写原生帧范围、英文 `prompt` 和参考图，合起来正好覆盖目标区间。提示词写明原对象、替代物结构、整段动作中的变化，以及要保留的主角、镜头、文字和遮挡；两个目标同框时分别说明结构、相互遮挡和出现时间。
 - **参考图。** 已有成图写进 `references`（每段 1 至 30 张，选清晰、视角匹配的图）。需要新图时省略 `references`，填原片帧号 `reference_frame`（默认阶段首帧）和静帧说明 `reference_prompt`（默认沿用 `prompt`），由 Lumos 图生图生成；提示词会自动带上该阶段在场目标的替代物名称。同一原帧和说明会复用已生成的图片。
 - **切片。** 与换风格共用同一个规划器：`surveys.S01` 可传入换风格勘察的 `non_game`、`end_card_start`、`cuts`（秒），同一原片的各版共用。规划器按最少段数和语义切点把阶段合并成 Seedance 请求，每个请求 4 至 30 秒；短动作以末帧补足 4 秒，输出时按原片帧号截回。没有目标的片段不生成，片段内目标离场的画面从原片恢复。目标不能落在非游戏画面或尾板上。
 
