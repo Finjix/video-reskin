@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import unicodedata
 from bisect import bisect_left
 from contextlib import nullcontext
@@ -13,7 +12,7 @@ from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
 from reskin import element_seedance, elements_review as review, runtime, screening
-from reskin.common import FFMPEG, FFPROBE, digest, probe, read, run, sha, video_info, write
+from reskin.common import DELIVERY_ARGS, FFMPEG, FFPROBE, digest, probe, read, run, sha, video_info, write
 
 
 def integers(row, count):
@@ -402,26 +401,30 @@ def motion_evidence(source, result, ranges, times, info, folder, previous):
     return clips
 
 
-def publish(output, delivery, checksum, prior):
+def publish(output, delivery, render_sha, receipt_path):
     delivery.parent.mkdir(parents=True, exist_ok=True)
     with runtime.locked(str(delivery.resolve()).casefold()):
-        if delivery.exists():
-            existing = sha(delivery)
-            if existing == checksum:
-                return
-            if existing != prior:
-                raise FileExistsError(f"delivery filename is already occupied: {delivery}")
+        previous = read(receipt_path) if receipt_path.is_file() else {}
+        prior = previous.get("sha256") if previous.get("path") == str(delivery) else None
+        key = digest([render_sha, DELIVERY_ARGS])
+        existing = sha(delivery) if delivery.exists() else None
+        if existing and existing == prior and key == previous.get("encode_key"):
+            return
         with TemporaryDirectory(dir=delivery.parent) as td:
             partial = Path(td) / "delivery.mp4"
-            shutil.copyfile(output, partial)
-            if sha(partial) != checksum:
-                raise OSError("delivery copy failed verification")
-            if prior and delivery.exists():
-                partial.replace(delivery)
-            elif os.name == "nt":
-                partial.rename(delivery)  # Fails if another producer claimed the filename.
-            else:
-                os.link(partial, delivery)
+            run([FFMPEG, "-v", "error", "-i", output, "-map", "0:v:0", "-map", "0:a?",
+                 *DELIVERY_ARGS, partial])
+            checksum = sha(partial)
+            if existing != checksum:
+                if existing is not None:
+                    if existing != prior:
+                        raise FileExistsError(f"delivery filename is already occupied: {delivery}")
+                    partial.replace(delivery)
+                elif os.name == "nt":
+                    partial.rename(delivery)  # Fails if another producer claimed the filename.
+                else:
+                    os.link(partial, delivery)
+            write(receipt_path, {"path": str(delivery), "sha256": checksum, "encode_key": key})
 
 
 OUTSIDE_LEVEL = 16             # block difference in frames that should be the untouched original
@@ -771,15 +774,11 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
         if not approved:
             raise ValueError("inspect check results and approve the current variant before delivery")
         delivery = Path(state["delivery_dir"]) / (variant["name"] + ".mp4")
-        prior = folder / "delivery.json"
-        previous = read(prior) if prior.is_file() else {}
-        previous_sha = previous.get("sha256") if previous.get("path") == str(delivery) else None
         from reskin import job as jobs
         with runtime.locked(str(job / jobs.STATE)):
             if variant not in read(job / jobs.STATE)["variants"]:
                 raise ValueError("variant plan changed; render and review the current plan")
-            publish(output, delivery, receipt["sha256"], previous_sha)
-            write(prior, {"path": str(delivery), "sha256": receipt["sha256"]})
+            publish(output, delivery, receipt["sha256"], folder / "delivery.json")
         return str(delivery)
     raise ValueError(f"unsupported elements command: {action}")
 

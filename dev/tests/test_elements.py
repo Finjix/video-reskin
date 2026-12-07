@@ -105,8 +105,8 @@ class ElementTests(unittest.TestCase):
         return output.getvalue()
 
     @staticmethod
-    def pixels(path):
-        return run([FFMPEG, "-v", "error", "-i", path, "-map", "0:v:0", "-pix_fmt", "rgb24",
+    def pixels(path, *filters):
+        return run([FFMPEG, "-v", "error", "-i", path, "-map", "0:v:0", *filters, "-pix_fmt", "rgb24",
                     "-f", "rawvideo", "-"], binary=True)
 
     @staticmethod
@@ -134,19 +134,35 @@ class ElementTests(unittest.TestCase):
                 self.assertIn(29, report["frames"])
                 self.assertEqual([r["frames"] for r in report["motion_clips"].values()], [[0, 30]])
                 self.approve(index)
+                render = Path(receipt["video"])
+                if index == 0:
+                    # Older versions published the native-clock review render and recorded its hash.
+                    legacy = Path(self.state["delivery_dir"]) / (variant["name"] + ".mp4")
+                    legacy.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(render, legacy)
+                    write(render.parent / "delivery.json", {"path": str(legacy), "sha256": sha(legacy)})
                 delivery = Path(self.action("assemble", index))
                 self.assertEqual(delivery.parent, Path(self.order["output_root"]).resolve())
                 self.assertEqual(delivery.name, ("蓝箱.mp4", "红箱.mp4")[index])
                 self.assertEqual(self.action("assemble", index), str(delivery))
-                self.assertEqual(elements.packet_times(delivery), elements.packet_times(self.original))
+                self.assertEqual(elements.packet_times(delivery), [n / 24 for n in range(24)])
+                video, sound = probe(delivery)["streams"]
+                self.assertEqual((video["codec_name"], sound["codec_name"], sound["sample_rate"], sound["channels"]),
+                                 ("h264", "aac", "44100", 2))
+                self.assertIn(b"crf=22.0", delivery.read_bytes())
                 audio = ["-map", "0:a:0", "-c", "copy", "-f", "hash", "-"]
-                self.assertEqual(run([FFMPEG, "-v", "error", "-i", delivery, *audio]),
+                self.assertEqual(run([FFMPEG, "-v", "error", "-i", render, *audio]),
                                  run([FFMPEG, "-v", "error", "-i", self.original, *audio]))
-                rgb = self.pixels(delivery)
+                rgb = self.pixels(render)
                 for frame in range(30):
                     edited = any(a <= frame < b for a, b in variant["ranges"])
                     channel = 2 if index == 0 else 0
                     self.assertEqual(self.pixel(rgb, 64, 48, frame, 20, 10)[channel] > 180, edited, frame)
+                rgb = self.pixels(delivery)
+                expected = self.pixels(render, "-vf", "fps=24")
+                for frame in range(24):
+                    self.assertEqual(self.pixel(rgb, 64, 48, frame, 20, 10)[channel] > 180,
+                                     self.pixel(expected, 64, 48, frame, 20, 10)[channel] > 180)
 
     def test_protect_cash_and_mix_frozen_and_non_frozen_designs(self):
         first, second = [dict(v) for v in self.order["variants"]]
@@ -313,7 +329,7 @@ class ElementTests(unittest.TestCase):
         self.approve()
         delivery = Path(self.action("assemble"))
         self.assertEqual(list(delivery.parent.glob("*.mp4")), [delivery])
-        rgb = self.pixels(delivery)
+        rgb = self.pixels(receipt["video"])
         for n in range(30):
             self.assertEqual(self.pixel(rgb, 64, 48, n, 8, 24)[0] > 128, 3 <= n < 11 or 14 <= n < 18)
             self.assertEqual(self.pixel(rgb, 64, 48, n, 53, 24)[2] > 128, 3 <= n < 11)
@@ -371,6 +387,12 @@ class ElementTests(unittest.TestCase):
         times = elements.playback_times(self.original)
         self.assertAlmostEqual(times[0], offset, delta=.001)
         self.assertAlmostEqual(times[4] - times[3], 8 / 30, delta=.001)
+        delivered = folder / "delivered.mp4"
+        elements.publish(self.original, delivered, sha(self.original), folder / "delivery.json")
+        clock = elements.playback_times(delivered)
+        self.assertAlmostEqual(clock[0], offset, delta=1/24)
+        for prev, current in zip(clock, clock[1:]):
+            self.assertAlmostEqual(current - prev, 1/24)
         intervals = {"irregular": [1, 4], "occlusion": [1, 4], "end": [len(times) - 2, len(times)]}
         with patch.object(elements.review, "motion_clip", wraps=elements.review.motion_clip) as make_clip:
             clips = elements.motion_evidence(self.original, self.original, intervals, times, video_info(self.original),

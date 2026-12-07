@@ -14,6 +14,13 @@ from reskin import runtime
 FFMPEG = runtime.Executable("ffmpeg")
 FFPROBE = runtime.Executable("ffprobe")
 FPS = 24
+DELIVERY_ARGS = (
+    # The filter sets constant spacing. Preserve its first PTS for video tracks that start after the audio.
+    "-vf", f"fps={FPS}:eof_action=pass", "-fps_mode:v", "passthrough",
+    "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", "22",
+    "-c:a", "aac", "-profile:a", "aac_low", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+    "-movflags", "+faststart",
+)
 _DIGESTS: dict[tuple, str] = {}
 
 

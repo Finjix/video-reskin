@@ -472,7 +472,8 @@ class MediaTests(unittest.TestCase):
             job=Path(td)/'temp'
             source=Path(td)/'source.mp4'
             m.ff(['-f','lavfi','-i','testsrc2=size=160x90:rate=30:duration=5',
-                  '-f','lavfi','-i','sine=frequency=440:duration=5','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac'],source)
+                  '-f','lavfi','-i','anoisesrc=r=48000:d=5:seed=42','-c:v','libx264','-pix_fmt','yuv420p',
+                  '-c:a','aac','-b:a','192k'],source)
             state={'delivery_dir':td,'style':'realistic','sources':[{'id':'S01','path':str(source),'name':'sample'}]}
             info=m.analyze(job,state,'S01')
             self.assertEqual(info['fps'],24)
@@ -490,7 +491,10 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(streams['video']['pix_fmt'],'yuv420p')
             self.assertEqual(streams['audio']['codec_name'],'aac')
             self.assertEqual(streams['audio']['profile'],'LC')
-            self.assertEqual(streams['audio']['sample_rate'],'48000')
+            self.assertEqual(streams['audio']['sample_rate'],'44100')
+            self.assertAlmostEqual(int(streams['audio']['bit_rate']),192000,delta=20000)
+            self.assertEqual(streams['video']['avg_frame_rate'],'24/1')
+            self.assertIn(b'crf=22.0',output.read_bytes())
             self.assertEqual(streams['audio']['channels'],2)
             self.assertTrue(made['audio'])
             self.assertEqual(made['frames'],120)

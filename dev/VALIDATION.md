@@ -55,8 +55,8 @@ sentences in the prompt (GOFCN64128 K03, 2026-11-11). Fast-changing HUD counters
 by the video model and may show other digits for a few frames.
 
 **Encoding.** Working copies are at most 1080 on the short side and intermediate encodes use CRF 16. Delivery uses
-faststart MP4, H.264 High, 8-bit yuv420p, CRF 16, preset medium and 24 fps.
-Source audio is encoded as 48 kHz stereo AAC-LC at 128 kbps when present.
+faststart MP4, H.264 High, 8-bit yuv420p, CRF 22, preset medium and constant 24 fps.
+Source audio is encoded as 44.1 kHz stereo AAC-LC at a target of 192 kbps when present.
 
 ## Offline checks
 
