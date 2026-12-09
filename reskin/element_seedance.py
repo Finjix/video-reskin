@@ -7,7 +7,9 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from reskin import lumos, net, runtime
+from lumos_api import lumos, net
+
+from reskin import runtime
 from reskin.common import FFMPEG, ROOT, digest, log, read, run, sha, video_info, write
 
 MODEL = lumos.VIDEO_MODEL

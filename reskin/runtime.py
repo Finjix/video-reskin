@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = {"media": ("pillow",), "login": ("playwright", "pillow")}
+PACKAGES = {"base": ("lumos-api",), "media": ("lumos-api", "pillow"), "login": ("lumos-api", "playwright", "pillow")}
 PIP_INSTALL = "python -m pip install -r requirements.txt"
 
 

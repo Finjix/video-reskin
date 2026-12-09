@@ -37,15 +37,6 @@ def desktop() -> Path:
     return Path.home() / "Desktop"
 
 
-def home() -> Path:
-    """Per-user settings (credentials, login browser profile), outside the repository."""
-    configured = os.environ.get("VIDEO_RESKIN_HOME")
-    if configured:
-        return Path(configured).resolve()
-    base = os.environ.get("APPDATA")
-    return (Path(base) if base else Path.home() / ".config") / "video-reskin"
-
-
 def read(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 

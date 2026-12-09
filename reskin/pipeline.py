@@ -8,7 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
-from reskin import job as JOB, lumos, net, review, screening
+from lumos_api import lumos, net
+
+from reskin import job as JOB, review, screening
 from reskin.common import DELIVERY_ARGS, FFMPEG, FPS, ROOT, digest, read, run, sha, video_info, write
 
 MAX_FRAMES = 720               # Seedance's 30 s input maximum

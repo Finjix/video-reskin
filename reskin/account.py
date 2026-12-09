@@ -5,7 +5,9 @@ import argparse
 import json
 import sys
 
-from reskin import credentials, net, runtime
+from lumos_api import credentials, net
+
+from reskin import runtime
 
 RULE_FAILURE = 2
 
@@ -15,7 +17,7 @@ def show(lines) -> None:
 
 
 def cmd_auth(args) -> int:
-    from reskin import lumos
+    from lumos_api import lumos
     if args.forget_login:
         credentials.forget_lumos_login()
     lines = [f"credentials: {credentials.path()}"]
@@ -30,11 +32,11 @@ def cmd_auth(args) -> int:
 
 def cmd_login(args) -> int:
     if args.check:
-        from reskin import lumos
+        from lumos_api import lumos
         live = lumos.user()
         show(f"lumos: logged in as {live.get('name')} ({live.get('user_id')})")
         return 0
-    from reskin import login
+    from lumos_api import login
     result = login.run(timeout=args.timeout, open_image=not args.no_open)
     show([f"lumos: logged in as {result['name']} ({result['user_id']})", "next: init (or continue the job)"])
     return 0

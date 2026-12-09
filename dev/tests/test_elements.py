@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from reskin import element_seedance, elements, job, lumos, net, pipeline
+from lumos_api import lumos, net
+from reskin import element_seedance, elements, job, pipeline
 from reskin.common import FFMPEG, probe, read, run, sha, video_info, write
 
 

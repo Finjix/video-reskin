@@ -39,7 +39,7 @@ python -m reskin status --job-dir <job_dir>
 {"sources":["D:/footage/source.mp4"],"output_root":"D:/delivery","style":"dark"}
 ```
 
-`init --work-order order.json` 读取上面这样的工单，后续命令使用打印出的 `--job-dir`。`status` 可查看进度。中间文件（`temp/`）和成片都放在交付目录里（`output_root` 下按时间新建，不填时在桌面），不放进仓库。登录状态（加密的 refresh token、登录用的浏览器配置）存在 `%APPDATA%\video-reskin\`，环境变量 `VIDEO_RESKIN_HOME` 可覆盖。
+`init --work-order order.json` 读取上面这样的工单，后续命令使用打印出的 `--job-dir`。`status` 可查看进度。中间文件（`temp/`）和成片都放在交付目录里（`output_root` 下按时间新建，不填时在桌面），不放进仓库。Lumos 登录和接口调用来自共用的 [lumos-api](https://github.com/Finjix/lumos-api)：登录状态（加密的 refresh token、共用的 access token、登录用的浏览器配置）存在 `%APPDATA%\lumos-api\`（环境变量 `LUMOS_API_HOME` 可覆盖），与 video-boomer 等工作流共用一份，同时运行不会互相挤掉；旧的 `%APPDATA%\video-reskin\` 登录会在首次使用时自动导入。
 
 - 完整步骤和规则见 [.claude/skills/video-reskin/SKILL.md](.claude/skills/video-reskin/SKILL.md)。
 - [命令和数据格式](docs/workflow.md) · [换元素工单与命令](docs/elements.md) · [审核标准](docs/review.md) · [风格与生成提示词](assets/prompts.json)
