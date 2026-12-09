@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from reskin import job as JOB, lumos, net, review, runtime, screening
+from reskin import job as JOB, lumos, net, review, screening
 from reskin.common import DELIVERY_ARGS, FFMPEG, FPS, ROOT, digest, read, run, sha, video_info, write
 
 MAX_FRAMES = 720               # Seedance's 30 s input maximum
@@ -735,7 +735,6 @@ def main():
         state = load(job)
         if state["style"] == "elements":
             from reskin import elements
-            runtime.ensure("media")
             return elements.dispatch(args, job, state)
         if args.command in ("approve", "redo", "select-best") and not args.segment:
             raise ValueError("--segment is required for approve, redo and select-best")
@@ -750,7 +749,6 @@ def main():
             raise ValueError("--covers requires --accept")
         if args.at is not None and args.command not in ("survey", "check"):
             raise ValueError("--at applies to survey or check")
-        runtime.ensure("media")
         errors = []
         selected = args.only or []
         for source in state["sources"]:

@@ -1,26 +1,25 @@
-"""On-demand, verified runtime downloads. Importing this module never installs anything."""
+"""Verified FFmpeg download and cross-process locks. Importing this module never downloads anything.
+
+Python packages come from the repository's requirements.txt (installed into .venv); FFmpeg is fetched on first use
+into <repo>/runtime-cache/ (VIDEO_RESKIN_CACHE_DIR overrides) and checked against assets/runtime.json."""
 from __future__ import annotations
 
 import hashlib
 import http.client
-import importlib
 import importlib.metadata
 import json
 import os
 import shutil
-import subprocess
 import sys
-import threading
 import time
 import urllib.request
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "assets/runtime.json"
-FEATURES = {"media": {"Pillow": "12.3.0"},
-            "login": {"playwright": "1.64.1"}}
+PACKAGES = {"media": ("pillow",), "login": ("playwright", "pillow")}
 
 
 class RuntimeFailure(RuntimeError):
@@ -158,58 +157,6 @@ def fetch(path: Path, spec: dict) -> Path:
         raise RuntimeFailure(f"Cannot download {path.name}. Retry the original command. " + "; ".join(failures))
 
 
-def uv() -> Path:
-    path = cache() / "bootstrap/uv-0.13.4/uv.exe"
-    if not path.is_file():
-        raise RuntimeFailure("Start with scripts/video_reskin.ps1 to prepare uv and Python")
-    return path
-
-
-def ensure(feature: str):
-    if feature == "base":
-        return
-    if feature not in FEATURES:
-        raise RuntimeFailure(f"Unknown runtime feature: {feature}")
-    lock = ROOT / "requirements" / f"{feature}.txt"
-    stamp = {"lock": checksum(lock), "python": sys.executable}
-    receipt = cache() / "installed" / (hashlib.sha256(sys.executable.encode()).hexdigest() + f"-{feature}.json")
-
-    def installed() -> bool:
-        try:
-            return (json.loads(receipt.read_text(encoding="utf-8")) == stamp
-                    and all(importlib.metadata.version(package) == version for package, version in FEATURES[feature].items()))
-        except (OSError, ValueError, importlib.metadata.PackageNotFoundError):
-            return False
-    if installed():
-        return
-    with locked("packages-" + sys.prefix):
-        if installed():
-            return
-        if cache() not in Path(sys.executable).resolve().parents:
-            raise RuntimeFailure("Use scripts/video_reskin.ps1; dependencies are only installed into the private cache")
-        note(f"preparing {feature} dependencies")
-        command = [str(uv()), "pip", "install", "--python", sys.executable, "--require-hashes", "-r", str(lock),
-                   "--only-binary", ":all:"]
-        if offline():
-            command += ["--offline"]
-        env = {**os.environ, "UV_CACHE_DIR": str(cache() / "uv-cache")}
-        # uv shows no progress without a terminal: a heartbeat says the setup is still alive.
-        done = threading.Event()
-
-        def heartbeat(started=time.monotonic()):
-            while not done.wait(60):
-                note(f"still preparing {feature} dependencies ({(time.monotonic() - started) / 60:.0f} min)")
-        threading.Thread(target=heartbeat, daemon=True).start()
-        try:
-            result = subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, env=env)
-        finally:
-            done.set()
-        if result.returncode:
-            raise RuntimeFailure(f"Dependency setup failed ({feature}); retry the original command")
-        importlib.invalidate_caches()
-        save(receipt, stamp)
-
-
 _BINARIES: dict[tuple[str, str], Path] = {}
 
 
@@ -261,16 +208,31 @@ def status(feature="base") -> dict:
     """Inspect only: no network, no import of optional libraries, no cache writes."""
     value = manifest()
     packages = {}
-    for package, expected in FEATURES.get(feature, {}).items():
+    for package in PACKAGES.get(feature, ()):
         try:
-            actual = importlib.metadata.version(package)
+            packages[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
-            actual = None
-        packages[package] = {"version": actual, "expected": expected}
-    missing = [name for name, row in packages.items() if row["version"] != row["expected"]]
+            packages[package] = None
+    missing = [name for name, version in packages.items() if version is None]
     if feature == "media":
         folder = cache() / "tools" / f"ffmpeg-{value['ffmpeg']['version']}"
         missing += [name for name, spec in value["ffmpeg"]["files"].items()
                     if not valid(folder / name, spec, remember=False)]
     return {"feature": feature, "cache_dir": str(cache()), "python": sys.executable,
             "packages": packages, "missing": missing}
+
+
+def verify(feature="base") -> dict:
+    """Repository files plus the selected capability; `missing` FFmpeg is fetched by `runtime --install`."""
+    failures = [f"missing repository file: {name}" for name in
+                ("assets/runtime.json", "assets/prompts.json", "requirements.txt") if not (ROOT / name).is_file()]
+    if sys.version_info < (3, 11) or sys.maxsize <= 2**32:
+        failures.append("64-bit Python 3.11 or newer required")
+    try:
+        info = status(feature)
+        failures.extend(f"not installed: {name} (pip install -r requirements.txt)" if name in PACKAGES.get(feature, ())
+                        else f"not cached: {name}" for name in info["missing"])
+    except (OSError, ValueError, KeyError, RuntimeFailure) as exc:
+        info = {}
+        failures.append(str(exc))
+    return {"decision": "reject" if failures else "pass", "failures": failures, "runtime": info}

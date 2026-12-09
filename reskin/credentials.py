@@ -1,4 +1,4 @@
-"""Lumos login storage outside the skill folder, encrypted for the Windows user."""
+"""Lumos login storage outside the repository, encrypted for the Windows user."""
 from __future__ import annotations
 
 import base64

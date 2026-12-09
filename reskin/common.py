@@ -1,4 +1,4 @@
-"""Suite paths and the small file, hash, process and logging helpers shared by every module."""
+"""Repository paths and the small file, hash, process and logging helpers shared by every module."""
 from __future__ import annotations
 
 import hashlib
@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 from reskin import runtime
 FFMPEG = runtime.Executable("ffmpeg")
 FFPROBE = runtime.Executable("ffprobe")
@@ -38,7 +38,7 @@ def desktop() -> Path:
 
 
 def home() -> Path:
-    """Per-user settings (credentials, login browser profile); survives skill updates."""
+    """Per-user settings (credentials, login browser profile), outside the repository."""
     configured = os.environ.get("VIDEO_RESKIN_HOME")
     if configured:
         return Path(configured).resolve()

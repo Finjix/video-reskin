@@ -1,4 +1,4 @@
-"""Account and runtime commands for Lumos login and the private runtime."""
+"""Account and runtime commands: Lumos login and the FFmpeg/package check."""
 from __future__ import annotations
 
 import argparse
@@ -34,8 +34,6 @@ def cmd_login(args) -> int:
         live = lumos.user()
         show(f"lumos: logged in as {live.get('name')} ({live.get('user_id')})")
         return 0
-    runtime.ensure("media")
-    runtime.ensure("login")
     from reskin import login
     result = login.run(timeout=args.timeout, open_image=not args.no_open)
     show([f"lumos: logged in as {result['name']} ({result['user_id']})", "next: init (or continue the job)"])
@@ -43,12 +41,9 @@ def cmd_login(args) -> int:
 
 
 def cmd_runtime(args) -> int:
-    if args.install:
-        runtime.ensure(args.feature)
-        if args.feature == "media":
-            runtime.binary("ffmpeg"); runtime.binary("ffprobe")
-    from verify_runtime import verify
-    report = verify(args.feature)
+    if args.install and args.feature == "media":
+        runtime.binary("ffmpeg"); runtime.binary("ffprobe")
+    report = runtime.verify(args.feature)
     print(json.dumps(report, ensure_ascii=False))
     return 0 if report["decision"] == "pass" else 3
 
@@ -70,7 +65,7 @@ def main() -> None:
     login.add_argument("--timeout", type=float, default=300, help="seconds to wait for the scan (QR codes refresh on their own)")
     login.add_argument("--no-open", action="store_true", help="only write the QR image, do not open it")
     login.add_argument("--check", action="store_true", help="only check the stored login")
-    inspection = command("runtime", cmd_runtime, help="inspect or prefetch the private runtime")
+    inspection = command("runtime", cmd_runtime, help="check installed packages and the FFmpeg cache (--install downloads FFmpeg)")
     inspection.add_argument("--feature", choices=("base", "media", "login"), default="base")
     inspection.add_argument("--install", action="store_true")
     args = parser.parse_args()
@@ -86,7 +81,7 @@ def main() -> None:
         print(f"error: {error}", file=sys.stderr, flush=True)
         code = RULE_FAILURE
     except (OSError, ImportError) as error:
-        print(f"runtime error: {error}; retry the command after fixing the runtime", file=sys.stderr, flush=True)
+        print(f"runtime error: {error}; install requirements.txt into .venv and retry", file=sys.stderr, flush=True)
         code = 3
     except (RuntimeError, net.HttpError) as error:
         print(f"service error: {error}", file=sys.stderr, flush=True)

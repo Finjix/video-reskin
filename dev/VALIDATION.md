@@ -1,6 +1,6 @@
 # Validation record
 
-The evidence behind the skill's current rules and thresholds. Each finding names the run it comes from.
+The evidence behind the workflow's current rules and thresholds. Each finding names the run it comes from.
 
 ## Runs
 
@@ -60,6 +60,6 @@ Source audio is encoded as 44.1 kHz stereo AAC-LC at a target of 192 kbps when p
 
 ## Offline checks
 
-`dev/test_bootstrap.py` (cold start in a Unicode temp path, JSON stdin, offline reuse) and `dev/run_tests.py` pass.
+`dev/run_tests.py` passes with the repository `.venv` (`requirements.txt`).
 The tests mock Lumos calls and use real FFmpeg media for sampling, chaining, padding, transitions and source-clock
 assembly.

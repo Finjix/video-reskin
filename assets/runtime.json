@@ -1,7 +1,5 @@
 {
   "schema": 1,
-  "python": "3.13.15",
-  "uv": "0.13.4",
   "ffmpeg": {
     "version": "9.0.2",
     "files": {

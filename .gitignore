@@ -1,9 +1,11 @@
+.venv/
 .素材/
 .*/
+!.claude/
 __pycache__/
 *.pyc
 /dist/
-# Runtime downloads stay local and must not be committed.
-/skill/video-reskin/runtime-cache/
+# FFmpeg downloads stay local and must not be committed.
+/runtime-cache/
 *.partial
-/skill/*.zip
+.claude/settings.local.json
