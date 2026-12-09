@@ -9,7 +9,7 @@ Export every final MP4, including locally repaired deliveries, as constant 24 fp
 
 Use the bundled Windows launcher `scripts/video_reskin.cmd`; it prepares the private runtime. Run `auth` to check the Lumos login. If needed, run `login --no-open --timeout 1800` and show each new QR image for a Feishu scan.
 
-For 换元素 or any object substitution, follow the [element workflow](references/elements.md). Never replace the player character, and never use a mechanical replacement (machines, robots, gears, engines, electronics). Seedance must generate the replacement itself. Prefer Seedance regeneration for defects. For a localized defect, choose a suitable post-production repair when regeneration falls short or would disrupt approved footage. The steps below cover full-frame style changes.
+For 换元素 or any object substitution, follow the [element workflow](references/elements.md). Never replace the player character, and never use a mechanical replacement (machines, robots, gears, engines, electronics). Seedance must generate the replacement itself. For every mode, deliver whole Seedance frames with straight cuts on the source clock, the original audio and end card. Prefer Seedance regeneration for defects. For a localized defect, choose a suitable post-production repair when regeneration falls short or would disrupt approved footage. The steps below cover full-frame style changes.
 
 ## Realistic and dark styles
 

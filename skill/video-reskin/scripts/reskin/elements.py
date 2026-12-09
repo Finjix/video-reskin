@@ -12,7 +12,7 @@ from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
 from reskin import element_seedance, elements_review as review, runtime, screening
-from reskin.common import DELIVERY_ARGS, FFMPEG, FFPROBE, digest, probe, read, run, sha, video_info, write
+from reskin.common import DELIVERY_ARGS, DELIVERY_CODEC, DELIVERY_FPS_FILTER, FPS, FFMPEG, FFPROBE, digest, probe, read, run, sha, video_info, write
 
 
 def integers(row, count):
@@ -273,8 +273,8 @@ def render(job, source, variant, key, output, *, submit_only=False):
     return receipt
 
 
-def compose(source, variant, generations, output):
-    """Overlay each generation on the original during its target frames, keeping the original clock and audio."""
+def compose(source, variant, generations, output, *, delivery=False):
+    """Select whole generated frames directly on the native review clock or the final delivery clock."""
     original = Path(source["path"])
     info = video_info(original)
     streams = probe(original)
@@ -284,6 +284,16 @@ def compose(source, variant, generations, output):
     inputs = ["-threads:v", "3", "-i", original]
     graph_parts = []
     previous = "0:v:0"
+    if delivery:
+        graph_parts.append(f"[0:v:0]{DELIVERY_FPS_FILTER},settb=AVTB[clock]")
+        previous = "clock"
+    # FFmpeg's fps filter rounds source timestamps to the nearest output tick.
+    boundaries = range(len(times) + 1)
+    if delivery:
+        first = int(start * FPS + .5)
+        boundaries = [int((start + t) * FPS + .5) - first for t in times]
+        video_duration = float(video.get("duration") or (info["duration"] - start))
+        boundaries.append(max(1, int((start + video_duration) * FPS + .5) - first))
     for i, generation in enumerate(generations, 1):
         a, b = generation["range"]
         inputs.extend(["-threads:v", "2", "-i", generation["raw"]])
@@ -293,14 +303,16 @@ def compose(source, variant, generations, output):
             if aspect_error > .03:
                 raise ValueError(f"unexpected Seedance aspect ratio for {generation['generation_id']}")
         speed = (generation["input_frames_24fps"] / 24) / generation["raw_duration"]
-        shift = int((start + times[a]) * 1_000_000)
+        shift = (round((first + boundaries[a]) * 1_000_000 / FPS) if delivery
+                 else int((start + times[a]) * 1_000_000))
         graph_parts.append(f"[{i}:v:0]scale={info['width']}:{info['height']}:flags=lanczos,setsar=1,"
                            f"format=yuv420p,settb=1/1000000,setpts=(PTS-STARTPTS)*{speed:.12f}+{shift}[gen{i}]")
-        enabled = "+".join(f"between(n,{max(a, lo)},{min(b, hi)-1})" for lo, hi in variant["ranges"] if lo < b and a < hi)
+        enabled = "+".join(f"between(n,{boundaries[max(a, lo)]},{boundaries[min(b, hi)]-1})"
+                           for lo, hi in variant["ranges"] if lo < b and a < hi)
         graph_parts.append(f"[{previous}][gen{i}]overlay=ts_sync_mode=nearest:eof_action=repeat:"
                            f"enable='{enabled}'[base{i}]")
         previous = f"base{i}"
-    graph_parts.append(f"[{previous}]trim=end_frame={len(times)},pad=ceil(iw/2)*2:ceil(ih/2)*2[out]")
+    graph_parts.append(f"[{previous}]trim=end_frame={boundaries[-1]},pad=ceil(iw/2)*2:ceil(ih/2)*2[out]")
     graph = ";".join(graph_parts)
     audio = ["-c:a", "copy"]
     for i, stream in enumerate(s for s in streams["streams"] if s["codec_type"] == "audio"):
@@ -316,13 +328,14 @@ def compose(source, variant, generations, output):
         partial = Path(td) / "render.mp4"
         graph_file = Path(td) / "overlay.ffgraph"
         graph_file.write_text(graph, encoding="utf-8")
+        codec = [*DELIVERY_CODEC, "-enc_time_base:v", f"1/{FPS}", "-t", str(info["duration"])] if delivery else [
+            *audio, "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "fast",
+            "-fps_mode:v", "passthrough", "-enc_time_base:v", video["time_base"], "-movflags", "+faststart"]
         run([FFMPEG, "-v", "error", "-filter_complex_threads", "2", *inputs, "-/filter_complex", graph_file,
-             "-map", "[out]", "-map", "0:a?", *audio, "-c:v", "libx264", "-profile:v", "high",
-             "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "fast", "-threads:v", "6",
-             "-fps_mode:v", "passthrough", "-enc_time_base:v", video["time_base"], *color, "-movflags", "+faststart",
-             partial])
-        check_clock(times, partial)
-        if abs(video_info(partial)["duration"] - info["duration"]) > 1 / info["fps"] + .001:
+             "-map", "[out]", "-map", "0:a?", *codec, "-threads:v", "6", *color, partial])
+        if not delivery:
+            check_clock(times, partial)
+        if abs(video_info(partial)["duration"] - info["duration"]) > 1 / (FPS if delivery else info["fps"]) + .001:
             raise ValueError("rendered video duration differs from source")
         checksum = sha(partial)
         partial.replace(output)
@@ -401,19 +414,22 @@ def motion_evidence(source, result, ranges, times, info, folder, previous):
     return clips
 
 
-def publish(output, delivery, render_sha, receipt_path):
+def publish(output, delivery, render_sha, receipt_path, *, write_delivery=None):
     delivery.parent.mkdir(parents=True, exist_ok=True)
     with runtime.locked(str(delivery.resolve()).casefold()):
         previous = read(receipt_path) if receipt_path.is_file() else {}
         prior = previous.get("sha256") if previous.get("path") == str(delivery) else None
-        key = digest([render_sha, DELIVERY_ARGS])
+        key = digest([render_sha, DELIVERY_ARGS, "direct-frames"]) if write_delivery else digest([render_sha, DELIVERY_ARGS])
         existing = sha(delivery) if delivery.exists() else None
         if existing and existing == prior and key == previous.get("encode_key"):
             return
         with TemporaryDirectory(dir=delivery.parent) as td:
             partial = Path(td) / "delivery.mp4"
-            run([FFMPEG, "-v", "error", "-i", output, "-map", "0:v:0", "-map", "0:a?",
-                 *DELIVERY_ARGS, partial])
+            if write_delivery:
+                write_delivery(partial)
+            else:
+                run([FFMPEG, "-v", "error", "-i", output, "-map", "0:v:0", "-map", "0:a?",
+                     *DELIVERY_ARGS, partial])
             checksum = sha(partial)
             if existing != checksum:
                 if existing is not None:
@@ -778,7 +794,14 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
         with runtime.locked(str(job / jobs.STATE)):
             if variant not in read(job / jobs.STATE)["variants"]:
                 raise ValueError("variant plan changed; render and review the current plan")
-            publish(output, delivery, receipt["sha256"], folder / "delivery.json")
+            def from_reviewed_generations(path):
+                for generation in generations:
+                    if sha(Path(generation["raw"])) != generation["raw_sha256"]:
+                        raise ValueError("Seedance video has changed since review")
+                compose(source, variant, generations, path, delivery=True)
+
+            publish(output, delivery, receipt["sha256"], folder / "delivery.json",
+                    write_delivery=from_reviewed_generations)
         return str(delivery)
     raise ValueError(f"unsupported elements command: {action}")
 

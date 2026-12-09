@@ -15,7 +15,6 @@ MAX_FRAMES = 720               # Seedance's 30 s input maximum
 MIN_FRAMES = lumos.VIDEO_MIN_SECONDS * FPS
 SLIVER = 12                    # frames: gameplay this short between original stretches is survey timing noise
 MAX_RETRIES = 2
-TRANSITION_FRAMES = 4          # Gameplay joins only; original/non-game/end-card boundaries are cuts.
 SHORT_SIDE = 1080              # working copies at most, deliveries exactly (Seedance 2.5's largest render size)
 CRF = 16                       # every intermediate x264 encode
 IMAGE_MODEL = "gpt-image-2.6-sunburst"     # on Lumos
@@ -489,42 +488,17 @@ def pieces(plan):
     return sorted(rows, key=lambda r: r["frames"][0])
 
 
-def join_transition_frames(previous, current):
-    if previous is None or previous["original"] or current["original"]:
-        return 0
-    return TRANSITION_FRAMES
-
-
 def assemble(job, state, sid, plan):
     info = saved(job, f"catalog/{sid}")
     w, h = target_size(info["width"], info["height"])
     clips = []
-    previous_row = None
     for row in pieces(plan):
         a, b = row["frames"]
         source = working(job, sid) if row["original"] else job / "ai" / f"{sid}-{row['id']}.mp4"
         out = job / "work/join" / f"{sid}-{a}.mp4"
-        if join_transition_frames(previous_row, row) and clips:
-            # blend numbers frames from 1 in N: N == count - 1 is the outgoing second-to-last frame, N == 1 the
-            # incoming first frame.
-            tail = still(clips[-1], video_info(clips[-1])["frames"] - 1, out.with_suffix(".png"))
-            head = still(source, 0, out.with_name(out.stem + "-head.png"))
-            count = video_info(clips[-1])["frames"]
-            outgoing = out.with_name(out.stem + "-outgoing.mp4")
-            graph = (f"[0:v]scale={w}:{h},setsar=1[v];[1:v]scale={w}:{h},setsar=1[t];"
-                     f"[v][t]blend=all_expr='if(eq(N,{count}-1),A*0.75+B*0.25,if(eq(N,{count}),A*0.5+B*0.5,A))'[o]")
-            ff(["-i", clips[-1], "-loop", "1", "-i", head, "-filter_complex", graph, "-map", "[o]", "-an",
-                "-frames:v", str(count), "-r", str(FPS), *codec()], outgoing)
-            clips[-1] = outgoing
-            graph = (f"[0:v]scale={w}:{h},setsar=1[v];[1:v]scale={w}:{h},setsar=1[t];"
-                     f"[v][t]blend=all_expr='if(eq(N,1),A*0.5+B*0.5,if(eq(N,2),A*0.75+B*0.25,A))'[o]")
-            ff(["-i", source, "-loop", "1", "-i", tail, "-filter_complex", graph, "-map", "[o]", "-an",
-                "-frames:v", str(b - a), "-r", str(FPS), *codec()], out)
-        else:
-            ff(["-ss", str(a / FPS if row["original"] else 0), "-i", source,
-                *encode(f"scale={w}:{h},setsar=1,fps={FPS}"), "-frames:v", str(b - a)], out)
+        ff(["-ss", str(a / FPS if row["original"] else 0), "-i", source,
+            *encode(f"scale={w}:{h},setsar=1,fps={FPS}"), "-frames:v", str(b - a)], out)
         clips.append(out)
-        previous_row = row
     manifest = job / "work" / f"{sid}-concat.txt"
     manifest.write_text("".join("file '" + str(p.resolve()).replace("\\", "/").replace("'", "'\\''") + "'\n"
                                 for p in clips), encoding="utf-8")

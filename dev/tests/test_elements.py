@@ -164,6 +164,37 @@ class ElementTests(unittest.TestCase):
                     self.assertEqual(self.pixel(rgb, 64, 48, frame, 20, 10)[channel] > 180,
                                      self.pixel(expected, 64, 48, frame, 20, 10)[channel] > 180)
 
+    def test_delivery_samples_raw_motion_once_on_the_24fps_clock(self):
+        pipeline.ff(["-f", "lavfi", "-i", "color=black:s=64x48:r=60:d=4",
+                     "-c:v", "libx264"], self.original)
+        raw = self.root / "numbered.mkv"
+        pipeline.ff(["-f", "lavfi", "-i", "color=black:s=64x48:r=24",
+                     "-vf", "geq=lum=16+2*N:cb=128:cr=128", "-frames:v", "94", "-c:v", "ffv1"], raw)
+        result = self.root / "delivery.mp4"
+        generation = {"range": [0, 240], "raw": str(raw), "width": 64, "height": 48,
+                      "raw_duration": 94 / 24, "input_frames_24fps": 96}
+        elements.compose({"path": str(self.original)}, {"ranges": [[0, 240]]}, [generation], result, delivery=True)
+        def levels(path):
+            pixels = self.pixels(path)
+            return [pixels[i] for i in range(0, len(pixels), 64 * 48 * 3)]
+        expected = levels(raw)
+        matched = [min(range(94), key=lambda n: abs(expected[n] - level)) for level in levels(result)]
+        self.assertEqual(len(matched), 96)
+        self.assertEqual(sorted(set(matched)), list(range(94)))
+        self.assertEqual(matched, sorted(matched))
+
+    def test_first_generated_picture_is_visible_on_a_cut_rounded_to_an_earlier_tick(self):
+        pipeline.ff(["-f", "lavfi", "-i", "color=black:s=64x48:r=60:d=1", "-c:v", "libx264"], self.original)
+        raw = self.root / "white.mp4"
+        pipeline.ff(["-f", "lavfi", "-i", "color=white:s=64x48:r=24:d=1", "-c:v", "libx264"], raw)
+        output = self.root / "delivery.mp4"
+        generation = {"range": [3, 33], "raw": str(raw), "width": 64, "height": 48,
+                      "raw_duration": 1, "input_frames_24fps": 12}
+        elements.compose({"path": str(self.original)}, {"ranges": [[3, 33]]}, [generation], output, delivery=True)
+        pixels = self.pixels(output)
+        white = [self.pixel(pixels, 64, 48, n, 20, 10)[0] > 200 for n in range(24)]
+        self.assertEqual(white, [False] + [True] * 12 + [False] * 11)
+
     def test_protect_cash_and_mix_frozen_and_non_frozen_designs(self):
         first, second = [dict(v) for v in self.order["variants"]]
         for target in ("角色背负的绿钞票", "车旁的纸币", "bundles of banknotes"):

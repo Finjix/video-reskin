@@ -49,7 +49,7 @@ When `refs` returns the reference list, run `render` and `check` for that segmen
 
 A new predecessor requires updated references and a new render for a continuing segment. Approved renders remain pinned to their generations when references change. Generation service failures are recorded separately from quality retries.
 
-Gameplay joins blend four frames across the boundary. On the last two outgoing frames, the frozen incoming first frame contributes one quarter and one half. On the first two incoming frames, the frozen outgoing last frame contributes one half and one quarter. Original footage and end cards join with hard cuts. The source clock keeps picture and audio aligned.
+Join full gameplay clips, original footage and end cards with straight cuts on the source clock.
 
 For localized defects, apply the repair criteria in the [element workflow](elements.md#seedance-与后期的分工).
 
