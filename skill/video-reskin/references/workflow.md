@@ -51,6 +51,8 @@ A new predecessor requires updated references and a new render for a continuing 
 
 Gameplay joins blend four frames across the boundary. On the last two outgoing frames, the frozen incoming first frame contributes one quarter and one half. On the first two incoming frames, the frozen outgoing last frame contributes one half and one quarter. Original footage and end cards join with hard cuts. The source clock keeps picture and audio aligned.
 
+For localized defects, apply the repair criteria in the [element workflow](elements.md#seedance-与后期的分工).
+
 The working copy uses H.264 CRF 16, slow, yuv420p and even source dimensions, with the short side capped at 1080 pixels. Delivery uses faststart MP4 with H.264 High, 8-bit yuv420p, CRF 22, medium, a 1080-pixel short side and constant 24 fps. Original audio, when present, is encoded as 44.1 kHz stereo AAC-LC with a 192 kbps target.
 
 ## Job files
