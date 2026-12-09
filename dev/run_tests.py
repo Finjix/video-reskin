@@ -1,4 +1,4 @@
-"""Regression tests; run with the repository's .venv Python (FFmpeg is fetched into runtime-cache/ on first use)."""
+"""Regression tests; run with the system Python (requirements.txt installed, FFmpeg on PATH)."""
 import sys
 import unittest
 from pathlib import Path

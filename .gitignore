@@ -1,11 +1,9 @@
-.venv/
 .素材/
 .*/
 !.claude/
 __pycache__/
 *.pyc
 /dist/
-# FFmpeg downloads stay local and must not be committed.
-/runtime-cache/
+# Interrupted writes must not be committed.
 *.partial
 .claude/settings.local.json

@@ -17,21 +17,22 @@ Windows 游戏视频换皮工作流，支持换写实画风（`realistic`）、�
 
 ## 准备
 
+运行环境和依赖都用系统级的，不建虚拟环境：
+
 ```
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
-扫码登录需要本机装有 Microsoft Edge 或 Google Chrome。FFmpeg 在第一次用到时自动下载到仓库根目录的 `runtime-cache/`（按 `assets/runtime.json` 校验 SHA-256，环境变量 `VIDEO_RESKIN_CACHE_DIR` 可改位置），也可以用 `runtime --feature media --install` 提前下载。
+需要 64 位 Python 3.11 或更新版本，FFmpeg / FFprobe 装在系统里并加入 PATH（`python -m reskin runtime --feature media` 可检查）。扫码登录需要本机装有 Microsoft Edge 或 Google Chrome。
 
 ## 使用
 
 所有命令都从仓库根目录运行：
 
 ```
-.venv\Scripts\python -m reskin login          # 弹出飞书二维码，扫码登录 Lumos
-.venv\Scripts\python -m reskin auth           # 查看登录状态
-.venv\Scripts\python -m reskin init --work-order order.json
-.venv\Scripts\python -m reskin status --job-dir <job_dir>
+python -m reskin login          # 弹出飞书二维码，扫码登录 Lumos
+python -m reskin auth           # 查看登录状态
+python -m reskin init --work-order order.json
+python -m reskin status --job-dir <job_dir>
 ```
 
 ```json
@@ -45,4 +46,4 @@ python -m venv .venv
 
 ## 离线验证
 
-运行 `.venv\Scripts\python dev/run_tests.py`。测试模拟 Lumos 调用，用本地 FFmpeg 验证采样、重试、恢复及拼接流程。规则背后的实测记录见 [dev/VALIDATION.md](dev/VALIDATION.md)。
+运行 `python dev/run_tests.py`。测试模拟 Lumos 调用，用本地 FFmpeg 验证采样、重试、恢复及拼接流程。规则背后的实测记录见 [dev/VALIDATION.md](dev/VALIDATION.md)。

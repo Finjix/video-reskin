@@ -2,7 +2,7 @@
 
 For Seedance edits that replace one or more objects per output, use the [element work order and commands](elements.md). The following commands describe full-frame style changes.
 
-From the repository root, run `.venv\Scripts\python -m reskin init --work-order order.json` with a work order such as this one. Every command below is a `python -m reskin <command>` subcommand run the same way.
+From the repository root, run `python -m reskin init --work-order order.json` with a work order such as this one. Every command below is a `python -m reskin <command>` subcommand run the same way.
 
 ```json
 {"sources":["D:/footage/source.mp4"],"output_root":"D:/delivery","style":"dark"}

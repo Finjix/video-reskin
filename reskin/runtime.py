@@ -1,81 +1,32 @@
-"""Verified FFmpeg download and cross-process locks. Importing this module never downloads anything.
+"""System packages, FFmpeg from PATH, and cross-process locks. Importing this module never installs anything.
 
-Python packages come from the repository's requirements.txt (installed into .venv); FFmpeg is fetched on first use
-into <repo>/runtime-cache/ (VIDEO_RESKIN_CACHE_DIR overrides) and checked against assets/runtime.json."""
+Python packages are installed into the system Python from the repository's requirements.txt; FFmpeg and FFprobe
+come from the system PATH."""
 from __future__ import annotations
 
 import hashlib
-import http.client
 import importlib.metadata
-import json
 import os
 import shutil
 import sys
+import tempfile
 import time
-import urllib.request
-import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "assets/runtime.json"
 PACKAGES = {"media": ("pillow",), "login": ("playwright", "pillow")}
+PIP_INSTALL = "python -m pip install -r requirements.txt"
 
 
 class RuntimeFailure(RuntimeError):
     """Unavailable runtime; retry the original command after fixing the reported cause."""
 
 
-def cache() -> Path:
-    return Path(os.environ.get("VIDEO_RESKIN_CACHE_DIR") or ROOT / "runtime-cache").resolve()
-
-
-def offline() -> bool:
-    return os.environ.get("VIDEO_RESKIN_OFFLINE") == "1"
-
-
-def manifest() -> dict:
-    return json.loads(MANIFEST.read_text(encoding="utf-8"))
-
-
-def note(message: str):
-    print(f"runtime: {message}", file=sys.stderr, flush=True)
-
-
-def checksum(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def valid(path: Path, spec: dict, *, remember=True) -> bool:
-    if not path.is_file() or path.stat().st_size != spec["size"]:
-        return False
-    receipt = path.with_name(path.name + ".verified.json")
-    stat = path.stat()
-    signature = {"sha256": spec["sha256"], "size": stat.st_size, "mtime": stat.st_mtime_ns}
-    try:
-        if json.loads(receipt.read_text(encoding="utf-8")) == signature:
-            return True
-    except (OSError, ValueError):
-        pass
-    if checksum(path) != spec["sha256"]:
-        return False
-    if remember:
-        save(receipt, signature)
-    return True
-
-
-def save(path: Path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + f".{os.getpid()}.partial")
-    partial.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    os.replace(partial, path)
-
-
 @contextmanager
 def locked(name: str):
     """OS locks are released on crashes, so abandoned setup cannot block future runs."""
-    folder = cache() / "locks"
+    folder = Path(tempfile.gettempdir()) / "video-reskin-locks"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (hashlib.sha256(name.encode()).hexdigest() + ".lock")
     with path.open("a+b") as stream:
@@ -106,90 +57,12 @@ def locked(name: str):
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def fetch(path: Path, spec: dict) -> Path:
-    """Resume a verified file from approved sources, without publishing partial downloads."""
-    with locked(str(path)):
-        if valid(path, spec):
-            return path
-        if offline():
-            raise RuntimeFailure(f"Offline cache missing or damaged: {path}; retry online")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_name(path.name + ".partial")
-        failures = []
-        for url in spec["urls"]:
-            for attempt in range(2):
-                try:
-                    offset = partial.stat().st_size if partial.exists() else 0
-                    if offset >= spec["size"]:
-                        if offset == spec["size"] and checksum(partial) == spec["sha256"]:
-                            os.replace(partial, path)
-                            valid(path, spec)
-                            return path
-                        partial.unlink(); offset = 0
-                    headers = {"User-Agent": "video-reskin/0.0.1"}
-                    if offset:
-                        headers["Range"] = f"bytes={offset}-"
-                    note(f"downloading {path.name} ({offset}/{spec['size']} bytes)")
-                    request = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(request, timeout=45) as response:
-                        resumed = response.status == 206 and response.headers.get("Content-Range", "").startswith(f"bytes {offset}-")
-                        with partial.open("ab" if resumed else "wb") as output:
-                            received = offset if resumed else 0
-                            last_progress = time.monotonic()
-                            while block := response.read(1024 * 1024):
-                                received += len(block)
-                                if received > spec["size"]:
-                                    raise ValueError("download larger than declared size")
-                                output.write(block)
-                                if time.monotonic() - last_progress >= 10:
-                                    note(f"{path.name}: {received}/{spec['size']} bytes")
-                                    last_progress = time.monotonic()
-                    if partial.stat().st_size != spec["size"] or checksum(partial) != spec["sha256"]:
-                        partial.unlink(missing_ok=True)
-                        raise ValueError("size or SHA-256 mismatch")
-                    os.replace(partial, path)
-                    valid(path, spec)
-                    return path
-                except (OSError, ValueError, http.client.HTTPException) as exc:
-                    failures.append(f"{url}: {exc}")
-                    if attempt == 0:
-                        time.sleep(.25)
-        raise RuntimeFailure(f"Cannot download {path.name}. Retry the original command. " + "; ".join(failures))
-
-
-_BINARIES: dict[tuple[str, str], Path] = {}
-
-
 def binary(name: str) -> Path:
-    """Verified FFmpeg tool; checked once per process, not on every command."""
-    known = _BINARIES.get((str(cache()), name))
-    if known is not None and known.is_file():
-        return known
-    spec = manifest()["ffmpeg"]
-    folder = cache() / "tools" / f"ffmpeg-{spec['version']}"
-    target = folder / f"{name}.exe"
-    with locked("ffmpeg"):
-        files = spec["files"]
-        if all(valid(folder / filename, item) for filename, item in files.items()):
-            _BINARIES[(str(cache()), name)] = target
-            return target
-        archive = fetch(cache() / "downloads" / "ffmpeg.zip", spec["archive"])
-        with zipfile.ZipFile(archive) as zipped:
-            for filename, item in files.items():
-                if valid(folder / filename, item):
-                    continue
-                member = next((v for v in zipped.infolist() if v.filename.endswith("/bin/" + filename)), None)
-                if member is None:
-                    raise RuntimeFailure(f"FFmpeg archive missing {filename}")
-                folder.mkdir(parents=True, exist_ok=True)
-                partial = folder / (filename + ".partial")
-                with zipped.open(member) as source, partial.open("wb") as dest:
-                    shutil.copyfileobj(source, dest)
-                os.replace(partial, folder / filename)
-                if not valid(folder / filename, item):
-                    raise RuntimeFailure(f"FFmpeg checksum mismatch: {filename}")
-        _BINARIES[(str(cache()), name)] = target
-        return target
+    """FFmpeg tool from the system PATH."""
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeFailure(f"{name} not found on PATH; install FFmpeg system-wide and add its bin folder to PATH")
+    return Path(found)
 
 
 class Executable(os.PathLike):
@@ -205,8 +78,7 @@ class Executable(os.PathLike):
 
 
 def status(feature="base") -> dict:
-    """Inspect only: no network, no import of optional libraries, no cache writes."""
-    value = manifest()
+    """Inspect only: no network, no import of optional libraries."""
     packages = {}
     for package in PACKAGES.get(feature, ()):
         try:
@@ -214,24 +86,25 @@ def status(feature="base") -> dict:
         except importlib.metadata.PackageNotFoundError:
             packages[package] = None
     missing = [name for name, version in packages.items() if version is None]
+    tools = {}
     if feature == "media":
-        folder = cache() / "tools" / f"ffmpeg-{value['ffmpeg']['version']}"
-        missing += [name for name, spec in value["ffmpeg"]["files"].items()
-                    if not valid(folder / name, spec, remember=False)]
-    return {"feature": feature, "cache_dir": str(cache()), "python": sys.executable,
-            "packages": packages, "missing": missing}
+        for name in ("ffmpeg", "ffprobe"):
+            tools[name] = shutil.which(name)
+            if not tools[name]:
+                missing.append(name)
+    return {"feature": feature, "python": sys.executable, "packages": packages, "tools": tools, "missing": missing}
 
 
 def verify(feature="base") -> dict:
-    """Repository files plus the selected capability; `missing` FFmpeg is fetched by `runtime --install`."""
+    """Repository files plus the selected capability."""
     failures = [f"missing repository file: {name}" for name in
-                ("assets/runtime.json", "assets/prompts.json", "requirements.txt") if not (ROOT / name).is_file()]
+                ("assets/prompts.json", "requirements.txt") if not (ROOT / name).is_file()]
     if sys.version_info < (3, 11) or sys.maxsize <= 2**32:
         failures.append("64-bit Python 3.11 or newer required")
     try:
         info = status(feature)
-        failures.extend(f"not installed: {name} (pip install -r requirements.txt)" if name in PACKAGES.get(feature, ())
-                        else f"not cached: {name}" for name in info["missing"])
+        failures.extend(f"not installed: {name} ({PIP_INSTALL})" if name in PACKAGES.get(feature, ())
+                        else f"not on PATH: {name} (install FFmpeg system-wide)" for name in info["missing"])
     except (OSError, ValueError, KeyError, RuntimeFailure) as exc:
         info = {}
         failures.append(str(exc))

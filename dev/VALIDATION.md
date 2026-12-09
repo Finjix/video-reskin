@@ -60,6 +60,6 @@ Source audio is encoded as 44.1 kHz stereo AAC-LC at a target of 192 kbps when p
 
 ## Offline checks
 
-`dev/run_tests.py` passes with the repository `.venv` (`requirements.txt`).
+`python dev/run_tests.py` passes with the system Python (`requirements.txt` installed) and the system FFmpeg on PATH.
 The tests mock Lumos calls and use real FFmpeg media for sampling, chaining, padding, transitions and source-clock
 assembly.

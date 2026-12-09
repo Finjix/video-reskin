@@ -41,8 +41,6 @@ def cmd_login(args) -> int:
 
 
 def cmd_runtime(args) -> int:
-    if args.install and args.feature == "media":
-        runtime.binary("ffmpeg"); runtime.binary("ffprobe")
     report = runtime.verify(args.feature)
     print(json.dumps(report, ensure_ascii=False))
     return 0 if report["decision"] == "pass" else 3
@@ -65,9 +63,8 @@ def main() -> None:
     login.add_argument("--timeout", type=float, default=300, help="seconds to wait for the scan (QR codes refresh on their own)")
     login.add_argument("--no-open", action="store_true", help="only write the QR image, do not open it")
     login.add_argument("--check", action="store_true", help="only check the stored login")
-    inspection = command("runtime", cmd_runtime, help="check installed packages and the FFmpeg cache (--install downloads FFmpeg)")
+    inspection = command("runtime", cmd_runtime, help="check installed packages and FFmpeg on PATH")
     inspection.add_argument("--feature", choices=("base", "media", "login"), default="base")
-    inspection.add_argument("--install", action="store_true")
     args = parser.parse_args()
     try:
         code = args.handler(args)
@@ -81,7 +78,7 @@ def main() -> None:
         print(f"error: {error}", file=sys.stderr, flush=True)
         code = RULE_FAILURE
     except (OSError, ImportError) as error:
-        print(f"runtime error: {error}; install requirements.txt into .venv and retry", file=sys.stderr, flush=True)
+        print(f"runtime error: {error}; install requirements.txt into the system Python and retry", file=sys.stderr, flush=True)
         code = 3
     except (RuntimeError, net.HttpError) as error:
         print(f"service error: {error}", file=sys.stderr, flush=True)
