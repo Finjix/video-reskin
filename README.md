@@ -39,7 +39,7 @@ python -m reskin status --job-dir <job_dir>
 {"sources":["D:/footage/source.mp4"],"output_root":"D:/delivery","style":"dark"}
 ```
 
-`init --work-order order.json` 读取上面这样的工单，后续命令使用打印出的 `--job-dir`。`status` 可查看进度。中间文件（`temp/`）和成片都放在交付目录里（`output_root` 下按时间新建，不填时在桌面），不放进仓库。Lumos 登录和接口调用来自共用的 [lumos-api](https://github.com/Finjix/lumos-api)：登录状态（加密的 refresh token、共用的 access token、登录用的浏览器配置）存在 `%APPDATA%\lumos-api\`（环境变量 `LUMOS_API_HOME` 可覆盖），与 video-boomer 等工作流共用一份，同时运行不会互相挤掉；旧的 `%APPDATA%\video-reskin\` 登录会在首次使用时自动导入。Lumos 只用于 Seedance 视频；参考图（换画风的转换帧、换元素的替代物静帧）由 Codex 内置的 image_gen 生成（`reskin/codex_image.py`，每张起一个无头 `codex exec`，约 1 分钟一张，走 Codex 应用的 ChatGPT 登录，不需要 API key；找不到 Codex 时用环境变量 `CODEX_EXE` 指向 `codex.exe`）。
+`init --work-order order.json` 读取上面这样的工单，后续命令使用打印出的 `--job-dir`。`status` 可查看进度。中间文件（`temp/`）和成片都放在交付目录里（`output_root` 下按时间新建，不填时在桌面），不放进仓库。Lumos 登录和接口调用来自共用的 [lumos-api](https://github.com/Finjix/lumos-api)：登录状态（加密的 refresh token、共用的 access token、登录用的浏览器配置）存在 `%USERPROFILE%\.lumos-api\`（环境变量 `LUMOS_API_HOME` 可覆盖），与 video-boomer 等工作流共用一份，同时运行不会互相挤掉；旧的 `%APPDATA%\video-reskin\` 登录会在首次使用时自动导入。Lumos 只用于 Seedance 视频；参考图（换画风的转换帧、换元素的替代物静帧）由 Codex 内置的 image_gen 生成（`reskin/codex_image.py`，每张起一个无头 `codex exec`，约 1 分钟一张，走 Codex 应用的 ChatGPT 登录，不需要 API key；找不到 Codex 时用环境变量 `CODEX_EXE` 指向 `codex.exe`）。
 
 - 完整步骤和规则见 [.claude/skills/video-reskin/SKILL.md](.claude/skills/video-reskin/SKILL.md)。
 - [命令和数据格式](docs/workflow.md) · [换元素工单与命令](docs/elements.md) · [审核标准](docs/review.md) · [风格与生成提示词](assets/prompts.json)
