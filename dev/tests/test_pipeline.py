@@ -358,7 +358,8 @@ class MediaTests(unittest.TestCase):
             job=Path(td)/'temp'
             source=Path(td)/'source.mp4'
             m.ff(['-f','lavfi','-i','testsrc2=size=160x90:rate=30:duration=3','-c:v','libx264','-pix_fmt','yuv420p'],source)
-            state={'delivery_dir':td,'style':style,'sources':[{'id':'S01','path':str(source),'name':'sample'}]}
+            state={'delivery_dir':td,'style':style,'sources':[{'id':'S01','path':str(source),'name':'sample',
+                                                              'sha256':m.sha(source)}]}
             m.put(job,'job',state)
             info=m.analyze(job,state,'S01')
             survey={'non_game':[],'end_card_start':3,'cuts':[],
@@ -367,6 +368,7 @@ class MediaTests(unittest.TestCase):
             p={'total':72,'originals':[],'segments':[
                 {'id':'K01','frames':[0,48],'continuous':False},
                 {'id':'K02','frames':[48,72],'continuous':True}]}
+            m.put(job,'plans/S01',p)
             generations={}
             image_calls=[]
             video_calls=[]
@@ -434,7 +436,21 @@ class MediaTests(unittest.TestCase):
                 if suitable_tail:
                     with Image.open(expected) as a,Image.open(video_calls[1][1][0]['path']) as b:
                         self.assertIsNone(ImageChops.difference(a,b).getbbox())
-                delivery=m.assemble(job,state,'S01',p)
+                from argparse import Namespace
+                args=Namespace(candidate=None,input=None)
+                with patch.object(m,'target_size',return_value=(160,90)):
+                    report=m.source_command('assemble',job,state,'S01',args,[])
+                self.assertFalse((Path(td)/f'sample_S01_{style}.mp4').exists())
+                notes=m.read(report['template'])
+                notes.update(watched_full_speed=True, playback_and_audio='Silent source, smooth cuts.',
+                             actions=dict.fromkeys(report['actions'],'The target is stable through the shot.'),
+                             protected_content='Ground and layout are stable.', boundary_observation='No end card.',
+                             source_card_frame=72,candidate_card_frame=72)
+                for group in notes['flag_groups']:
+                    group['disposition']='source_match'
+                    group['reason']='Test pattern follows the original.'
+                args.input=m.write(job/'observations.json',notes)
+                delivery=Path(m.source_command('publish',job,state,'S01',args,[]))
                 self.assertEqual(delivery.name,f'sample_S01_{style}.mp4')
                 self.assertEqual(video_info(delivery)['frames'],72)
 

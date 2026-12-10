@@ -55,6 +55,8 @@ For defects, select another full-frame take or regenerate the affected shot. All
 
 The working copy uses H.264 CRF 16, slow, yuv420p and even source dimensions, with the short side capped at 1080 pixels. Delivery uses faststart MP4 with H.264 High, 8-bit yuv420p, CRF 22, medium, a 1080-pixel short side and constant 24 fps. Original audio, when present, is encoded as 44.1 kHz stereo AAC-LC with a 192 kbps target.
 
+After the segment checks, `assemble` stages the encode in the job's final-review directory. Review the exact candidate and run `publish` with the completed observations as described in [Final MP4](review.md#final-mp4). After a best-available selection, run `check --segment S01:Kxx` on the selected generation so its flags carry into final review.
+
 ## Job files
 
 - `job.json` and `catalog/` store the work order and normalized media information.

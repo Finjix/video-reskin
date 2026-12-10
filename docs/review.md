@@ -23,3 +23,22 @@ Run `approve --segment S01:K01` once the current result passes inspection. A seg
 ## Reference images
 
 Open the source and converted image files reported by `refs` at full size. Record inventory items visibly rendered in the target style. Each logo and piece of text, including numbers, warnings and HUD labels, must keep its original content, lettering, font, color, shape, size and position. Preserve any existing blur, occlusion or overlap. Accept a conforming result with `refs --accept`. Replace a defective image with `refs --redo` before rendering.
+
+## Final MP4
+
+Run these commands from the repository root with the job directory and a single variant ID (use a source ID such as `S01` for a style conversion).
+
+```powershell
+python -m reskin assemble --job-dir <job> --only V01
+# For an externally edited candidate, stage the actual finished encode instead.
+python -m reskin assemble --job-dir <job> --only V01 --candidate <repaired.mp4>
+python -m reskin publish --job-dir <job> --only V01 --input <completed-review.json>
+```
+
+1. Open the returned `candidate` and play it end to end at normal speed with sound. Compare key actions with the original. Use `source_at_24fps` for frame-number comparisons and the original for sound. Check camera speed, motion cadence, contact and sound timing. Record what you actually watched in a copy of `template`. Set `watched_full_speed` only after playback.
+2. For each entry in `actions`, record the time or frame interval and the visible sequence. Follow each target through movement, occlusion, handoff, exit and reappearance. In `protected_content`, describe what happens to the surrounding characters, cash, equipment, counters and UI at those moments. For example, follow the fish into the net and onto the processing line, then look at the pot before and after ignition while the fish is elsewhere.
+3. Locate the first end-card frame independently on the source and the candidate. Enter both zero-based frame numbers on the 24 fps clock. Use the frame count for a film without an end card. Inspect the last few gameplay frames for a premature switch back to the original, then the first end-card frames, and describe both sides in `boundary_observation`. The returned boundary sheet shows the surveyed cut when available. Inspect any `early-return` alert for an edit that disappears just before the title and any `end-card-change` alert for a persistent difference inside the title. Resolve a disagreement with the source survey or edit before delivery.
+4. Inspect the final comparison pages, all final strips and the segment strips. Record every ID once in `flag_groups`. Group several IDs only when the same observed cause explains them, for example `{"ids":["K01-F01","FINAL-F02"],"disposition":"source_match","reason":"The same pickup flash is visible on the original and the candidate at 4.2 s."}`. Use `source_match`, `intended_change`, `fixed_in_candidate` or `accepted_limitation` to record the outcome. For a repair, check that the original alert is resolved on the staged candidate and look for new defects around the repair. If a defect remains, fix the candidate and stage it again, or document a previously accepted tradeoff with its time and visible effect. Keep unresolved defects pending.
+5. Submit the completed review using `publish`. Publication verifies the candidate SHA-256, current plan and generations, action observations, card frames and full flag coverage. The delivery receipt records the review and checksum. A changed candidate needs its own review. For older jobs with missing flag or join strips, rerun the relevant segment or variant `check` to rebuild evidence.
+
+When updating a legacy delivery that predates publication receipts, verify its filename and SHA-256 against the previous handoff. Add that recorded hash as `previous_delivery_sha256` in the completed review. The publisher checks it against the existing file before replacing it.

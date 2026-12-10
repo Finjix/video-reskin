@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +84,17 @@ def run(command: list, *, binary: bool = False, cwd: Path | None = None, input: 
 
 def probe(path: Path) -> dict:
     return json.loads(run([FFPROBE, "-v", "error", "-show_streams", "-show_format", "-of", "json", path]))
+
+
+def packet_times(path):
+    """Presentation-order timestamps including irregular spacing and independent of B-frame coding order."""
+    data = json.loads(run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=time_base:packet=pts,flags", "-of", "json", path]))
+    base = Fraction(data["streams"][0]["time_base"])
+    pts = sorted(int(p["pts"]) for p in data["packets"] if "D" not in p.get("flags", ""))
+    if not pts:
+        raise ValueError(f"no playable video frames: {path}")
+    return [float((t - pts[0]) * base) for t in pts]
 
 
 def video_info(path: Path) -> dict:

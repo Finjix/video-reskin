@@ -1,6 +1,8 @@
 """Native-clock editing, review and publication with real media and a simulated Seedance service."""
 import shutil
+import json
 import re
+import sys
 import tempfile
 import unittest
 from argparse import Namespace
@@ -96,6 +98,22 @@ class ElementTests(unittest.TestCase):
             self.action("approve", index, segment=f"{variant['id']}:{row['id']}", reason=note)
         return self.action("approve", index)
 
+    def reviewed(self, report):
+        notes = read(Path(report["template"]))
+        notes.update(watched_full_speed=True, playback_and_audio="Continuous colour transitions and source tone.",
+                     protected_content="The original black surround is stable.", boundary_observation="No end card.",
+                     source_card_frame=report["frames"], candidate_card_frame=report["frames"])
+        for action in notes["actions"]:
+            notes["actions"][action] = "The synthetic colour appears and leaves in the target interval."
+        for group in notes["flag_groups"]:
+            group["disposition"] = "intended_change"
+            group["reason"] = "The synthetic fill switches at the planned cut."
+        return notes
+
+    def deliver(self, index=0):
+        report = self.action("assemble", index)
+        return self.action("publish", index, final_review=self.reviewed(report))
+
     def plan(self, variants):
         args = Namespace(command="plan", only=None, segment=None, input=write(self.root / "plan.json",
                          {"variants": variants}), accept=None, covers=[], reason=None, redo=False, generation_id=None, at=None)
@@ -142,10 +160,19 @@ class ElementTests(unittest.TestCase):
                     legacy.parent.mkdir(exist_ok=True)
                     shutil.copyfile(render, legacy)
                     write(render.parent / "delivery.json", {"path": str(legacy), "sha256": sha(legacy)})
-                delivery = Path(self.action("assemble", index))
+                report = self.action("assemble", index)
+                self.assertTrue(Path(report["candidate"]).is_relative_to(self.folder))
+                destination = Path(self.state["delivery_dir"]) / (variant["name"] + ".mp4")
+                if index == 0:
+                    self.assertEqual(sha(destination), sha(render))
+                else:
+                    self.assertFalse(destination.exists())
+                notes = self.reviewed(report)
+                delivery = Path(self.action("publish", index, final_review=notes))
                 self.assertEqual(delivery.parent, Path(self.order["output_root"]).resolve())
                 self.assertEqual(delivery.name, ("蓝箱.mp4", "红箱.mp4")[index])
-                self.assertEqual(self.action("assemble", index), str(delivery))
+                self.assertEqual(self.action("publish", index, final_review=notes), str(delivery))
+                self.assertEqual(sha(delivery), report["sha256"])
                 self.assertEqual(elements.packet_times(delivery), [n / 24 for n in range(24)])
                 video, sound = probe(delivery)["streams"]
                 self.assertEqual((video["codec_name"], sound["codec_name"], sound["sample_rate"], sound["channels"]),
@@ -280,7 +307,7 @@ class ElementTests(unittest.TestCase):
         output.parent.mkdir(exist_ok=True)
         output.write_bytes(b"unrelated")
         with self.assertRaisesRegex(FileExistsError, "already occupied"):
-            self.action("assemble")
+            self.deliver()
         self.assertEqual(output.read_bytes(), b"unrelated")
         Image.new("RGB", (64, 48), "green").save(self.reference)
         with self.assertRaises(ValueError):
@@ -305,7 +332,7 @@ class ElementTests(unittest.TestCase):
             elements.command("assemble", self.folder, before, before["variants"][0])
         with self.assertRaises(ValueError):
             self.action("assemble", 0)
-        self.assertTrue(Path(self.action("assemble", 1)).is_file())
+        self.assertTrue(Path(self.deliver(1)).is_file())
 
     def test_target_selection_and_named_motion_without_regeneration(self):
         before = self.action("render")
@@ -361,7 +388,7 @@ class ElementTests(unittest.TestCase):
         with patch.object(elements.review, "motion_clip", side_effect=AssertionError):
             self.assertEqual(self.action("check")["motion_clips"], report["motion_clips"])
         self.approve()
-        delivery = Path(self.action("assemble"))
+        delivery = Path(self.deliver())
         self.assertEqual(list(delivery.parent.glob("*.mp4")), [delivery])
         rgb = self.pixels(receipt["video"])
         for n in range(30):
@@ -422,7 +449,7 @@ class ElementTests(unittest.TestCase):
         self.assertAlmostEqual(times[0], offset, delta=.001)
         self.assertAlmostEqual(times[4] - times[3], 8 / 30, delta=.001)
         delivered = folder / "delivered.mp4"
-        elements.publish(self.original, delivered, sha(self.original), folder / "delivery.json")
+        elements.compose({"path": str(self.original)}, {"ranges": []}, [], delivered, delivery=True)
         clock = elements.playback_times(delivered)
         self.assertAlmostEqual(clock[0], offset, delta=1/24)
         for prev, current in zip(clock, clock[1:]):
@@ -474,11 +501,94 @@ class ElementTests(unittest.TestCase):
         self.assertTrue(self.action("approve", segment="V01:K01", reason="The flash is the game's pickup glow.")
                         ["approved"])
         self.assertTrue(read(self.folder / "elements/V01/approvals.json")["K01"]["flags"])
-        self.assertTrue(Path(self.action("assemble")).is_file())
+        self.assertTrue(Path(self.deliver()).is_file())
 
     def test_screening_flags_a_replacement_that_never_appears(self):
         report = self.screened("UNCHANGED")
         self.assertIn("unchanged", {flag["kind"] for flag in report["segments"][0]["flags"]})
+
+    def test_cli_repair_requires_review_of_exact_bytes_and_every_flag(self):
+        self.screened("FLASH")
+        self.approve()
+        review_file = self.root / "observations.json"
+        def cli(command, *extra):
+            result = run([sys.executable, "-m", "reskin", command, "--job-dir", self.folder,
+                          "--only", "V01", *extra])
+            return json.loads(result)["result"]
+
+        write(review_file, {})
+        with self.assertRaisesRegex(RuntimeError, "assemble a final candidate"):
+            cli("publish", "--input", review_file)
+        standard = cli("assemble")
+        prior = self.reviewed(standard)
+        repair = self.root / "repaired.mp4"
+        pipeline.ff(["-i", standard["candidate"], "-vf", "hflip", "-c:v", "libx264", "-crf", "22",
+                     "-c:a", "copy"], repair)
+        repaired = cli("assemble", "--candidate", repair)
+        self.assertEqual(sha(repair), repaired["sha256"])
+        self.assertNotEqual(prior["sha256"], repaired["sha256"])
+        write(review_file, prior)
+        with self.assertRaisesRegex(RuntimeError, "different candidate"):
+            cli("publish", "--input", review_file)
+        write(review_file, read(repaired["template"]))
+        with self.assertRaisesRegex(RuntimeError, "full-speed playback"):
+            cli("publish", "--input", review_file)
+        notes = self.reviewed(repaired)
+        self.assertTrue(notes["flag_groups"])
+        groups = notes.pop("flag_groups")
+        write(review_file, {**notes, "flag_groups": groups[1:]})
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            cli("publish", "--input", review_file)
+        combined = {"ids": [i for g in groups for i in g["ids"]], "reason": "Synthetic fill cuts."}
+        notes["flag_groups"] = [combined]
+        write(review_file, notes)
+        with self.assertRaisesRegex(RuntimeError, "resolved disposition"):
+            cli("publish", "--input", review_file)
+        combined["disposition"] = "intended_change"
+        write(review_file, {**notes, "candidate_card_frame": notes["source_card_frame"] - 2})
+        with self.assertRaisesRegex(RuntimeError, "end-card frames"):
+            cli("publish", "--input", review_file)
+        write(review_file, notes)
+        candidate = Path(repaired["candidate"])
+        candidate.write_bytes(b"unreviewed replacement")
+        with self.assertRaisesRegex(RuntimeError, "candidate changed"):
+            cli("publish", "--input", review_file)
+        dest = Path(self.state["delivery_dir"]) / (self.state["variants"][0]["name"] + ".mp4")
+        self.assertFalse(dest.exists())
+        shutil.copyfile(repair, candidate)
+        # Migrate a repair published by an older script using the previous handoff's exact checksum.
+        shutil.copyfile(standard["candidate"], dest)
+        with self.assertRaisesRegex(RuntimeError, "already occupied"):
+            cli("publish", "--input", review_file)
+        notes["previous_delivery_sha256"] = standard["sha256"]
+        write(review_file, notes)
+        self.assertEqual(cli("publish", "--input", review_file), str(dest))
+        self.assertEqual(sha(dest), repaired["sha256"])
+        self.assertEqual(read(self.folder / "elements/V01/delivery.json")["review"], notes)
+
+    def test_strips_cover_all_flags_and_all_joins_above_24(self):
+        from reskin import screening
+        flags = [{"id": f"K01-F{i:02d}", "frame": 2*i, "score": i} for i in range(1, 135)]
+        seams = [*range(1, 61, 2), 64]
+        stats = {"excess": [0] * 270, "excess_block": [0] * 270}
+        events = screening.strip_events(flags, seams, stats, "K01-")
+        self.assertTrue({f["id"] for f in flags} <= {e["id"] for e in events})
+        self.assertTrue(set(seams) <= {e["frame"] for e in events})
+        self.assertEqual(len(events), 134 + 30)
+
+    def test_final_review_flags_two_original_gameplay_frames_before_card(self):
+        from reskin import delivery
+        source = self.root / "game-and-card.mp4"
+        repaired = self.root / "early-cut.mp4"
+        pipeline.ff(["-f", "lavfi", "-i", "color=black:s=160x96:r=24:d=2", "-vf",
+                     "drawbox=color=white:t=fill:enable='gte(n,24)'", "-c:v", "libx264"], source)
+        pipeline.ff(["-i", source, "-vf", "drawbox=color=red:t=fill:enable='lt(n,22)'",
+                     "-c:v", "libx264", "-crf", "22"], repaired)
+        report = delivery.stage(self.folder / "final-review", source, "test", None, repaired, size=(160, 96),
+                                audio_tracks=0, actions=["opening"], flags={}, card_seconds=1.0)
+        self.assertEqual(report["planned_card_frame"], 24)
+        self.assertTrue(all(Path(p).is_file() for p in report["boundary_sheets"]))
+        self.assertIn([22, 24], [f["frames"] for f in report["final_flags"] if f["kind"] == "early-return"])
 
     def test_redo_then_select_best_of_three_generations(self):
         self.screened("BLUE_CASE")
@@ -508,7 +618,7 @@ class ElementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approve"):
             self.action("assemble")
         self.assertTrue(self.action("check")["approved"])
-        self.assertTrue(Path(self.action("assemble")).is_file())
+        self.assertTrue(Path(self.deliver()).is_file())
 
     def test_select_best_waits_until_the_retries_are_used(self):
         self.screened("BLUE_CASE")

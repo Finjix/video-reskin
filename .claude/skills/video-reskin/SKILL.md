@@ -19,7 +19,11 @@ In every mode, including repairs, use whole frames on the source clock and prese
 2. Run `analyze` and `survey`. Read the source sheets, mark non-game intervals and the end card, and note clear appearances of scenes, characters, props and ground. Submit the findings with `plan --input` using the [command guide](../../../docs/workflow.md).
 3. Run `refs` for the next unapproved segment. Choose the starting image and the fewest full frames covering the segment, prioritizing newly appearing content. Follow the [reference steps](../../../docs/workflow.md#references) and [image standards](../../../docs/review.md#reference-images).
 4. Run `render`, then `check`. Open every sheet of synchronized source and result frames and every screening strip. Apply the [segment standards](../../../docs/review.md#video-segments) and record the decision with `approve` (with `--reason` for flagged segments), `redo` or `select-best`.
-5. Repeat for each segment, then run `assemble` to place gameplay, original footage, end cards and audio on the source clock.
+5. Repeat for each segment, then run `assemble` to prepare the encoded candidate and its final-review evidence.
+
+## Final delivery in every mode
+
+Use the [final MP4 review](../../../docs/review.md#final-mp4) for every version and repair. A local editing script writes its result into the job's work folder. Stage that exact result with `assemble --only <id> --candidate <file>`. Play the staged candidate end to end at normal speed with audio, compare actions and surrounding objects against the original, inspect the end-card boundary on both sides and resolve every flag ID. If playback or a required inspection is unavailable, leave the candidate pending. Only `publish --only <id> --input <completed-review.json>` writes the delivery filename. Report remaining accepted issues from the review receipt.
 
 Use `status` to resume. Commands reuse submitted generation IDs. If the service reports a failed generation, rerun the command to resubmit it.
 

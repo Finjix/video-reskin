@@ -2,17 +2,15 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import unicodedata
 from bisect import bisect_left
 from contextlib import nullcontext
-from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
-from reskin import element_seedance, elements_review as review, runtime, screening
-from reskin.common import DELIVERY_ARGS, DELIVERY_CODEC, DELIVERY_FPS_FILTER, FPS, FFMPEG, FFPROBE, digest, probe, read, run, sha, video_info, write
+from reskin import delivery, element_seedance, elements_review as review, runtime, screening
+from reskin.common import DELIVERY_CODEC, DELIVERY_FPS_FILTER, FPS, FFMPEG, digest, packet_times, probe, read, run, sha, video_info, write
 
 
 def integers(row, count):
@@ -222,17 +220,6 @@ def render_key(source, variant):
     return digest([variant["source"], variant["element"], variant["replacement"], signatures])
 
 
-def packet_times(path):
-    """Presentation-order timestamps including irregular spacing and independent of B-frame coding order."""
-    data = json.loads(run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                           "stream=time_base:packet=pts,flags", "-of", "json", path]))
-    base = Fraction(data["streams"][0]["time_base"])
-    pts = sorted(int(p["pts"]) for p in data["packets"] if "D" not in p.get("flags", ""))
-    if not pts:
-        raise ValueError(f"no playable video frames: {path}")
-    return [float((t - pts[0]) * base) for t in pts]
-
-
 def playback_times(path):
     metadata = probe(path)
     video = next(s for s in metadata["streams"] if s["codec_type"] == "video")
@@ -328,7 +315,7 @@ def compose(source, variant, generations, output, *, delivery=False):
         partial = Path(td) / "render.mp4"
         graph_file = Path(td) / "overlay.ffgraph"
         graph_file.write_text(graph, encoding="utf-8")
-        codec = [*DELIVERY_CODEC, "-enc_time_base:v", f"1/{FPS}", "-t", str(info["duration"])] if delivery else [
+        codec = [*DELIVERY_CODEC, "-enc_time_base:v", f"1/{FPS}", "-t", str(start + info["duration"])] if delivery else [
             *audio, "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "fast",
             "-fps_mode:v", "passthrough", "-enc_time_base:v", video["time_base"], "-movflags", "+faststart"]
         run([FFMPEG, "-v", "error", "-filter_complex_threads", "2", *inputs, "-/filter_complex", graph_file,
@@ -412,35 +399,6 @@ def motion_evidence(source, result, ranges, times, info, folder, previous):
             record = {"frames": interval, "video": str(video), "sha256": checksum}
         clips[name] = by_interval[start, end] = record
     return clips
-
-
-def publish(output, delivery, render_sha, receipt_path, *, write_delivery=None):
-    delivery.parent.mkdir(parents=True, exist_ok=True)
-    with runtime.locked(str(delivery.resolve()).casefold()):
-        previous = read(receipt_path) if receipt_path.is_file() else {}
-        prior = previous.get("sha256") if previous.get("path") == str(delivery) else None
-        key = digest([render_sha, DELIVERY_ARGS, "direct-frames"]) if write_delivery else digest([render_sha, DELIVERY_ARGS])
-        existing = sha(delivery) if delivery.exists() else None
-        if existing and existing == prior and key == previous.get("encode_key"):
-            return
-        with TemporaryDirectory(dir=delivery.parent) as td:
-            partial = Path(td) / "delivery.mp4"
-            if write_delivery:
-                write_delivery(partial)
-            else:
-                run([FFMPEG, "-v", "error", "-i", output, "-map", "0:v:0", "-map", "0:a?",
-                     *DELIVERY_ARGS, partial])
-            checksum = sha(partial)
-            if existing != checksum:
-                if existing is not None:
-                    if existing != prior:
-                        raise FileExistsError(f"delivery filename is already occupied: {delivery}")
-                    partial.replace(delivery)
-                elif os.name == "nt":
-                    partial.rename(delivery)  # Fails if another producer claimed the filename.
-                else:
-                    os.link(partial, delivery)
-            write(receipt_path, {"path": str(delivery), "sha256": checksum, "encode_key": key})
 
 
 OUTSIDE_LEVEL = 16             # block difference in frames that should be the untouched original
@@ -590,7 +548,7 @@ def reason_note(reason):
 
 
 def command(action, job, state, variant, at=None, *, submit_only=False, segment=None, reason=None,
-            generation_id=None):
+            generation_id=None, candidate=None, final_review=None):
     """Run one element command for one variant. submit_only (render) only submits the Seedance generations; Codex
     reference images are always generated synchronously."""
     if "seedance" not in variant:
@@ -603,7 +561,7 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
     checks = read(checks_path) if checks_path.exists() else {}
     selection = {k: variant[k] for k in ("targets", "target_selection", "motion_review", "replacement_key")
                  if k in variant}
-    if action in ("refs", "render", "approve", "assemble"):
+    if action in ("refs", "render", "approve", "assemble", "publish"):
         distinct_replacements(state["variants"])
     if action == "refs":
         if sha(Path(source["path"])) != source["sha256"]:
@@ -787,23 +745,35 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
             approvals[ids[index]] = {"select_best": generation_id, "reason": note}
         write(approvals_path, approvals)
         return result
-    if action == "assemble":
+    if action in ("assemble", "publish"):
         if not approved:
             raise ValueError("inspect check results and approve the current variant before delivery")
-        delivery = Path(state["delivery_dir"]) / (variant["name"] + ".mp4")
+        destination = Path(state["delivery_dir"]) / (variant["name"] + ".mp4")
         from reskin import job as jobs
         with runtime.locked(str(job / jobs.STATE)):
-            if variant not in read(job / jobs.STATE)["variants"]:
+            latest = read(job / jobs.STATE)
+            if variant not in latest["variants"]:
                 raise ValueError("variant plan changed; render and review the current plan")
-            def from_reviewed_generations(path):
-                for generation in generations:
-                    if sha(Path(generation["raw"])) != generation["raw_sha256"]:
-                        raise ValueError("Seedance video has changed since review")
-                compose(source, variant, generations, path, delivery=True)
-
-            publish(output, delivery, receipt["sha256"], folder / "delivery.json",
-                    write_delivery=from_reviewed_generations)
-        return str(delivery)
+            for generation in generations:
+                if sha(Path(generation["raw"])) != generation["raw_sha256"]:
+                    raise ValueError("Seedance video has changed since review")
+            flags = delivery.segment_flags(rows)
+            survey = latest.get("surveys", {}).get(source["id"], {})
+            context = digest([source, variant, receipt["sha256"], tokens, survey, flags])
+            final = folder / "final-review"
+            if action == "publish":
+                return delivery.publish(final, context, final_review, destination, folder / "delivery.json")
+            original = Path(source["path"])
+            info = video_info(original)
+            sound = sum(s["codec_type"] == "audio" for s in probe(original)["streams"])
+            actions = list(variant.get("motion_review", {}))
+            targets = variant.get("targets", [variant])
+            actions.extend(f"{t['element']} → {t['replacement']}" for t in targets)
+            return delivery.stage(final, original, context,
+                                  lambda path: compose(source, variant, generations, path, delivery=True), candidate,
+                                  size=(info["width"] + info["width"] % 2, info["height"] + info["height"] % 2),
+                                  audio_tracks=sound, flags=flags, actions=list(dict.fromkeys(actions)),
+                                  card_seconds=survey.get("end_card_start"))
     raise ValueError(f"unsupported elements command: {action}")
 
 
@@ -828,10 +798,10 @@ def dispatch(args, job, state):
                          for v in state["variants"])}, ensure_ascii=False))
         return
     survey = args.command in ("analyze", "survey")
-    if not survey and args.command not in ("refs", "render", "check", "approve", "redo", "select-best", "assemble",
+    if not survey and args.command not in ("refs", "render", "check", "approve", "redo", "select-best", "assemble", "publish",
                                             "status"):
         raise ValueError("elements uses analyze/survey, plan, refs, render, check, approve, redo, select-best and assemble")
-    if style_options or args.input:
+    if style_options or (args.input and args.command != "publish"):
         raise ValueError("elements accepts --only to select variant IDs, or source IDs for analyze/survey")
     allowed = {"check": {"segment", "generation_id"}, "approve": {"segment", "reason"}, "redo": {"segment", "reason"},
                "select-best": {"segment", "reason", "generation_id"}}.get(args.command, set())
@@ -885,7 +855,9 @@ def dispatch(args, job, state):
             else:
                 with nullcontext() if args.command == "status" else runtime.locked(str(job / "elements" / key)):
                     result = command(args.command, job, state, item, args.at, segment=args.segment,
-                                     reason=args.reason, generation_id=args.generation_id)
+                                     reason=args.reason, generation_id=args.generation_id,
+                                     candidate=getattr(args, "candidate", None),
+                                     final_review=read(args.input) if args.command == "publish" else None)
             print(json.dumps({"source" if survey else "variant": key, "result": result}, ensure_ascii=False))
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             errors.append(f"{key}: {exc}")

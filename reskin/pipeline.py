@@ -6,11 +6,12 @@ import json
 import math
 import shutil
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from lumos_api import lumos, net
 
-from reskin import codex_image, job as JOB, review, screening
+from reskin import codex_image, delivery, job as JOB, review, runtime, screening
 from reskin.common import DELIVERY_ARGS, FFMPEG, FPS, ROOT, digest, read, run, sha, video_info, write
 
 MAX_FRAMES = 720               # Seedance's 30 s input maximum
@@ -487,7 +488,7 @@ def pieces(plan):
     return sorted(rows, key=lambda r: r["frames"][0])
 
 
-def assemble(job, state, sid, plan):
+def assemble(job, state, sid, plan, output=None):
     info = saved(job, f"catalog/{sid}")
     w, h = target_size(info["width"], info["height"])
     clips = []
@@ -502,7 +503,7 @@ def assemble(job, state, sid, plan):
     manifest.write_text("".join("file '" + str(p.resolve()).replace("\\", "/").replace("'", "'\\''") + "'\n"
                                 for p in clips), encoding="utf-8")
     original = next(s for s in state["sources"] if s["id"] == sid)
-    output = Path(state["delivery_dir"]) / f"{original['name']}_{sid}_{state['style']}.mp4"
+    output = output or job / "work" / f"{sid}-candidate.mp4"
     args = ["-f", "concat", "-safe", "0", "-i", manifest]
     if video_info(original["path"])["audio"]:
         args += ["-i", original["path"], "-map", "0:v:0", "-map", "1:a:0", "-af", "apad"]
@@ -677,10 +678,35 @@ def source_command(command, job, state, sid, args, selected):
     plan = saved(job, f"plans/{sid}")
     if not plan:
         raise ValueError("run plan first")
-    if command == "assemble":
+    if command in ("assemble", "publish"):
         if not all(approved(job, sid, plan, s) for s in plan["segments"]):
             raise ValueError("all segments must be approved before delivery")
-        return str(assemble(job, state, sid, plan))
+        rows = []
+        versions = []
+        for seg in plan["segments"]:
+            row = saved(job, f"checks/{sid}-{seg['id']}")
+            token = check_token(job, sid, plan, seg)
+            if row.get("token") != token or "flags" not in row:
+                raise ValueError(f"run check for the selected {sid}:{seg['id']} before final review")
+            rows.append(row)
+            versions.append([token, sha(job / "ai" / f"{sid}-{seg['id']}.mp4")])
+        flags = delivery.segment_flags(rows)
+        source = next(s for s in state["sources"] if s["id"] == sid)
+        original = Path(source["path"])
+        if sha(original) != source["sha256"]:
+            raise ValueError("source changed; initialize the new source in its own job")
+        survey = saved(job, f"survey/{sid}")
+        context = digest([source, state["style"], plan, versions, survey, flags])
+        folder = job / "final-review" / sid
+        dest = Path(state["delivery_dir"]) / f"{source['name']}_{sid}_{state['style']}.mp4"
+        if command == "publish":
+            return delivery.publish(folder, context, read(args.input), dest, folder / "delivery.json")
+        info = video_info(original)
+        return delivery.stage(folder, original, context, lambda path: assemble(job, state, sid, plan, path),
+                              args.candidate, size=target_size(info["width"], info["height"]),
+                              audio_tracks=int(info["audio"]), flags=flags, card_seconds=survey.get("end_card_start"),
+                              actions=[f"{s['id']} ({s['frames'][0]/FPS:.2f}–{s['frames'][1]/FPS:.2f}s)"
+                                       for s in plan["segments"]] or ["Original footage"])
     if command == "status":
         return [{**record(job, sid, s), "segment": s["id"], "approved": approved(job, sid, plan, s)}
                 for s in plan["segments"]]
@@ -701,10 +727,11 @@ def main():
         stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("command", choices=["auth", "login", "runtime", "init", "analyze", "survey", "plan", "refs",
-                                       "render", "check", "approve", "redo", "select-best", "assemble", "status"])
+                                       "render", "check", "approve", "redo", "select-best", "assemble", "publish", "status"])
     p.add_argument("--job-dir", type=Path)
     p.add_argument("--work-order", type=Path)
-    p.add_argument("--input", type=Path, help="survey findings for plan, or frame selection for refs")
+    p.add_argument("--input", type=Path, help="plan, reference selection, or completed final review for publish")
+    p.add_argument("--candidate", type=Path, help="stage a locally repaired final MP4 for review (assemble)")
     p.add_argument("--segment")
     p.add_argument("--generation-id")
     p.add_argument("--at", type=float, help="full-size frame at seconds from the start of the source (survey) or segment (check)")
@@ -732,6 +759,12 @@ def main():
             raise ValueError("--job-dir is required")
         job = args.job_dir.resolve()
         state = load(job)
+        if args.candidate and (args.command != "assemble" or len(args.only or []) != 1):
+            raise ValueError("--candidate requires assemble --only <one source or variant>")
+        if args.command == "publish" and (not args.input or len(args.only or []) != 1):
+            raise ValueError("publish requires --only <one source or variant> --input <completed final review.json>")
+        if args.command in ("assemble", "publish") and (args.segment or any(":" in s for s in args.only or [])):
+            raise ValueError("select whole sources or variants for final review")
         if state["style"] == "elements":
             from reskin import elements
             return elements.dispatch(args, job, state)
@@ -740,6 +773,7 @@ def main():
         if args.input and not (
             (args.command == "plan" and len(args.only or []) == 1 and ":" not in args.only[0])
             or (args.command == "refs" and args.segment)
+            or args.command == "publish"
         ):
             raise ValueError("--input requires plan --only <source> or refs --segment <segment>")
         if args.accept and (args.command != "refs" or not args.segment or args.input or args.redo):
@@ -750,6 +784,8 @@ def main():
             raise ValueError("--at applies to survey or check")
         errors = []
         selected = args.only or []
+        if args.command in ("assemble", "publish") and set(selected) - {s["id"] for s in state["sources"]}:
+            raise ValueError("unknown source for final review")
         for source in state["sources"]:
             sid = source["id"]
             if selected and not any(x == sid or x.startswith(sid + ":") for x in selected):
@@ -757,7 +793,8 @@ def main():
             if args.segment and not args.segment.startswith(sid + ":"):
                 continue
             try:
-                result = source_command(args.command, job, state, sid, args, selected)
+                with nullcontext() if args.command == "status" else runtime.locked(str(job / sid)):
+                    result = source_command(args.command, job, state, sid, args, selected)
                 print(json.dumps({"source": sid, "result": result}, ensure_ascii=False))
             except (ValueError, RuntimeError, OSError, KeyError) as e:
                 errors.append(f"{sid}: {e}")

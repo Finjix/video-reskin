@@ -17,7 +17,6 @@ BLOCK = 16                     # analysis pixels per grid cell (about 64 source 
 CHANGE_LEVEL = 24              # block mean difference that counts as a visible change from the source
 FLICKER_FLOOR = 24             # result motion beyond the source's own motion in one block, between two frames
 STRIP_FRAMES = 6
-MAX_STRIPS = 24
 
 
 def analysis_size(size):
@@ -124,12 +123,11 @@ def number(flags, prefix):
 
 
 def strip_events(flags, seams, stats, prefix):
-    """Strips for the flags with the highest scores and for every join, each at most once."""
-    chosen = sorted(flags, key=lambda f: -f["score"])[:MAX_STRIPS]
-    events = [dict(flag) for flag in chosen]
+    """Every flag gets its own evidence; an exact peak frame can also cover a join."""
+    events = [dict(flag) for flag in flags]
     covered = {f["frame"] for f in events}
-    for index, seam in enumerate(sorted(seams)[:MAX_STRIPS], 1):
-        if any(abs(seam - frame) <= 1 for frame in covered):
+    for index, seam in enumerate(sorted(set(seams)), 1):
+        if seam in covered:
             continue
         events.append({"id": f"{prefix}J{index:02d}", "kind": "join", "frame": seam, "frames": [seam, seam + 1],
                        "score": stats["excess"][seam], "block": stats["excess_block"][seam],
