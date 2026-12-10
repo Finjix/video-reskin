@@ -10,7 +10,7 @@ from pathlib import Path
 
 from lumos_api import lumos, net
 
-from reskin import job as JOB, review, screening
+from reskin import codex_image, job as JOB, review, screening
 from reskin.common import DELIVERY_ARGS, FFMPEG, FPS, ROOT, digest, read, run, sha, video_info, write
 
 MAX_FRAMES = 720               # Seedance's 30 s input maximum
@@ -19,7 +19,7 @@ SLIVER = 12                    # frames: gameplay this short between original st
 MAX_RETRIES = 2
 SHORT_SIDE = 1080              # working copies at most, deliveries exactly (Seedance 2.5's largest render size)
 CRF = 16                       # every intermediate x264 encode
-IMAGE_MODEL = "gpt-image-2.6-sunburst"     # on Lumos
+IMAGE_MODEL = "codex-image_gen"           # Codex's built-in image_gen (reskin/codex_image.py)
 ASPECTS = {"9:16": 9 / 16, "16:9": 16 / 9, "3:4": 3 / 4, "4:3": 4 / 3, "1:1": 1.0, "2:3": 2 / 3, "3:2": 3 / 2,
            "4:5": 4 / 5, "5:4": 5 / 4}
 UPLOAD_LIMIT = 8_000_000       # bytes: a larger PNG is uploaded as a JPEG
@@ -56,13 +56,13 @@ def working_size(width, height):
 
 
 def aspect_for(width, height):
-    """The nearest aspect preset (4K needs one: Lumos offers no 4K for "adaptive")."""
+    """The nearest aspect preset; generated stills are cropped to it."""
     ratio = width / height
     return min(ASPECTS, key=lambda name: abs(ASPECTS[name] / ratio - 1))
 
 
 def upload_copy(path):
-    """The picture as uploaded: the PNG itself, or a JPEG (quality 95) when the PNG is too large."""
+    """The picture as sent: the PNG itself, or a JPEG (quality 95) when the PNG is too large."""
     if path.stat().st_size <= UPLOAD_LIMIT:
         return path
     out = path.with_name(path.stem + ".jpg")
@@ -287,7 +287,7 @@ def convert(job, sid, rid, at, inventory, available):
     if not full.is_file():
         still(working(job, sid), at, full)
     task = saved(job, f"image-tasks/{rid}")
-    if not task:
+    if not out.is_file():
         needed = {x["id"] for x in inventory}
         selected = []
         for ref in reversed(available):
@@ -301,21 +301,18 @@ def convert(job, sid, rid, at, inventory, available):
         looks = [Path(ref["path"]) for ref in selected]
         example = None if available else style_picture(job)
         looks += [example] if example else []
-        uploaded = [lumos.upload(upload_copy(p), "image-to-image") for p in [full, *looks]]
         info = saved(job, f"catalog/{sid}")
-        started = lumos.submit_image_to_image(uploaded, look(job)["image"], model=IMAGE_MODEL,
-                                              aspect_ratio=aspect_for(info["width"], info["height"]),
-                                              resolution="2K", quality="medium")
-        task = put(job, f"image-tasks/{rid}", {**started, "dependencies": ids,
-                                                **({"style_picture": example.name} if example else {})})
-    if not out.is_file():
+        threads = []
         try:
-            result = lumos.wait(task["generation_id"])
-        except lumos.GenerationFailed as error:
-            service_failure(job, rid, task["generation_id"], error)
-            (job / "image-tasks" / f"{rid}.json").unlink()
-            raise RuntimeError(f"{error}; recorded as a service failure: rerun refs to submit again") from None
-        net.download(lumos.result_urls(result)[0], out)
+            codex_image.generate(look(job)["image"], out, [upload_copy(p) for p in [full, *looks]],
+                                 aspect=aspect_for(info["width"], info["height"]), on_thread=threads.append)
+        except codex_image.ImageFailed as error:
+            service_failure(job, rid, threads[-1] if threads else None, error)
+            raise RuntimeError(f"{error}; recorded as a service failure: rerun refs to generate again") from None
+        # the Codex thread id names this generation (refs --accept takes it)
+        task = put(job, f"image-tasks/{rid}", {"generation_id": threads[-1] if threads else sha(out)[:16],
+                                                "model": IMAGE_MODEL, "dependencies": ids,
+                                                **({"style_picture": example.name} if example else {})})
     coverage = saved(job, f"references/{rid}-coverage")
     entry = {"id": rid, "path": str(out), "at": at / FPS, "dependencies": task.get("dependencies", []),
              "generation_id": task["generation_id"]}

@@ -591,7 +591,8 @@ def reason_note(reason):
 
 def command(action, job, state, variant, at=None, *, submit_only=False, segment=None, reason=None,
             generation_id=None):
-    """Run one element command for one variant. submit_only (refs and render) only submits the generations."""
+    """Run one element command for one variant. submit_only (render) only submits the Seedance generations; Codex
+    reference images are always generated synchronously."""
     if "seedance" not in variant:
         raise ValueError("this variant has no Seedance plan: submit it again with plan --input")
     source = next(s for s in state["sources"] if s["id"] == variant["source"])

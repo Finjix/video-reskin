@@ -26,7 +26,7 @@ cash stacks into salmon steaks. Hence no material lists in video prompts: the lo
 For the same reason the banknote guidance is added only to element edits, not to style prompts.
 
 **Uploads.** A 20 MB 4K PNG timed out when Lumos fetched it as a reference (2026-11-09), so pictures over 8 MB are
-uploaded as JPEG.
+sent as JPEG (Seedance references, and the inputs given to Codex image_gen).
 
 **Per-segment approval.** When a run chained a shot from a flawed redo, it had to re-render two clean segments
 (2026-11-10). Approve each current result before continuing the shot.
@@ -61,5 +61,5 @@ Source audio is encoded as 44.1 kHz stereo AAC-LC at a target of 192 kbps when p
 ## Offline checks
 
 `python dev/run_tests.py` passes with the system Python (`requirements.txt` installed) and the system FFmpeg on PATH.
-The tests mock Lumos calls and use real FFmpeg media for sampling, chaining, padding, transitions and source-clock
+The tests mock Lumos and Codex calls and use real FFmpeg media for sampling, chaining, padding, transitions and source-clock
 assembly.

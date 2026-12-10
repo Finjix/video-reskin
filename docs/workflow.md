@@ -49,9 +49,9 @@ When `refs` returns the reference list, run `render` and `check` for that segmen
 
 A new predecessor requires updated references and a new render for a continuing segment. Approved renders remain pinned to their generations when references change. Generation service failures are recorded separately from quality retries.
 
-Join full gameplay clips, original footage and end cards with straight cuts on the source clock.
+Join whole frames of gameplay, original footage and end cards on the source clock. Use straight cuts by default. The agent may choose a dissolve at a shot transition.
 
-For localized defects, apply the repair criteria in the [element workflow](elements.md#seedance-与后期的分工).
+For defects, select another full-frame take or regenerate the affected shot. All other visual post-processing requires an explicit user request for that treatment. See the [repair rules](elements.md#seedance-与后期的分工).
 
 The working copy uses H.264 CRF 16, slow, yuv420p and even source dimensions, with the short side capped at 1080 pixels. Delivery uses faststart MP4 with H.264 High, 8-bit yuv420p, CRF 22, medium, a 1080-pixel short side and constant 24 fps. Original audio, when present, is encoded as 44.1 kHz stereo AAC-LC with a 192 kbps target.
 
@@ -60,6 +60,6 @@ The working copy uses H.264 CRF 16, slow, yuv420p and even source dimensions, wi
 - `job.json` and `catalog/` store the work order and normalized media information.
 - `survey/` and `plans/` store source findings, half-open frame ranges and continuity.
 - `references/` stores full-frame images, selections and accepted coverage. `reference-history/` stores replaced images.
-- `image-tasks/` and `state/` store generation IDs, dependencies, retry history and approvals. `service-failures/` records failed service requests.
+- `image-tasks/` and `state/` store generation IDs (Codex thread IDs for reference images), dependencies, retry history and approvals. `service-failures/` records failed service requests.
 - `review/` contains survey and comparison sheets, full-size inspection frames and selections after retries. `checks/` links each current inspection to its generation.
 - `segments/`, `raw/`, `ai/` and `work/` hold the upload clips, original renders, normalized renders and working media.

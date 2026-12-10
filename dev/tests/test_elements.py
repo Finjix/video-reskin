@@ -12,7 +12,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from lumos_api import lumos, net
-from reskin import element_seedance, elements, job, pipeline
+from reskin import codex_image, element_seedance, elements, job, pipeline
 from reskin.common import FFMPEG, probe, read, run, sha, video_info, write
 
 
@@ -215,21 +215,23 @@ class ElementTests(unittest.TestCase):
                 self.action(command)
         self.submit.assert_not_called()
 
-    def test_lumos_reference_generation_and_reuse(self):
+    def test_codex_reference_generation_and_reuse(self):
         variant = self.order["variants"][0]
         stage = variant["seedance"]["segments"][0]
         del stage["references"]
         stage.update(reference_frame=4, reference_prompt="Show the blue case.")
         self.plan([variant])
-        with patch.object(lumos, "submit_image_to_image", return_value={"generation_id": "image-1"}) as submit, \
-             patch.object(lumos, "wait", return_value={}), patch.object(lumos, "result_urls", return_value=["url"]), \
-             patch.object(net, "download", side_effect=lambda url, path: shutil.copyfile(self.reference, path)):
+        def generate(prompt, dst, refs, aspect, on_thread):
+            on_thread("image-1")
+            shutil.copyfile(self.reference, dst)
+            return dst
+        with patch.object(codex_image, "generate", side_effect=generate) as submit:
             refs = self.action("refs")["references"]
             self.assertTrue(all(Path(p).is_file() for p in refs))
             self.action("refs")
             submit.assert_called_once()
-            self.assertEqual(submit.call_args.kwargs["model"], pipeline.IMAGE_MODEL)
-            self.assertIn("Show the blue case.", submit.call_args.args[1])
+            self.assertIn("Show the blue case.", submit.call_args.args[0])
+            self.assertEqual(read(Path(refs[0]).parent / "request.json")["model"], pipeline.IMAGE_MODEL)
         self.submit.assert_not_called()
 
     def test_reference_prompt_names_only_the_targets_in_its_stage(self):

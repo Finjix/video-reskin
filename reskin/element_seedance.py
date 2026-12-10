@@ -45,7 +45,7 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
             edit = (f"Edit this gameplay still in its original art style. Target design: {design}. {description} "
                     "Keep camera, other objects, character and interface in place. " + CASH_GUIDANCE
                     + " " + PROTAGONIST_GUIDANCE)
-            key = digest([source["sha256"], frame, edit, IMAGE_MODEL, "2K", "medium"])
+            key = digest([source["sha256"], frame, edit, IMAGE_MODEL])
             output = str((job / "elements" / "references" / key / "result.png").resolve())
             recipes[output] = {"frame": frame, "prompt": edit, "model": IMAGE_MODEL}
             references = [output]
@@ -111,18 +111,21 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
 
 
 def reference_images(source, plan, *, wait=True):
-    """Submit every missing Lumos reference still first, then wait for them together."""
+    """Generate every missing reference still with Codex image_gen, up to 4 at a time. Codex runs synchronously,
+    so `wait=False` (refs --submit-only) generates them too."""
     from concurrent.futures import ThreadPoolExecutor
     from PIL import Image
-    from reskin.pipeline import aspect_for, still, upload_copy
+    from reskin import codex_image
+    from reskin.pipeline import aspect_for, still
 
     outputs = list(dict.fromkeys(p for segment in plan["segments"] for p in segment["references"]))
     recipes = plan.get("image_tasks", {})
     for name in outputs:
         if name not in recipes and not Path(name).is_file():
             raise ValueError(f"supplied reusable reference is missing: {name}")
-    pending = []
-    for name, recipe in recipes.items():
+
+    def make(item):
+        name, recipe = item
         output = Path(name)
         folder = output.parent
         folder.mkdir(parents=True, exist_ok=True)
@@ -130,38 +133,21 @@ def reference_images(source, plan, *, wait=True):
             receipt = folder / "request.json"
             task = read(receipt) if receipt.exists() else {}
             if output.is_file() and task.get("sha256") == sha(output):
-                continue
-            if not task:
-                original = folder / "source.png"
-                still(source["path"], recipe["frame"], original)
-                with Image.open(original) as image:
-                    aspect = aspect_for(*image.size)
-                media = lumos.upload(upload_copy(original), "image-to-image")
-                write(receipt, {**recipe, "status": "submitting"})
-                task = lumos.submit_image_to_image([media], recipe["prompt"], model=recipe["model"],
-                                                    aspect_ratio=aspect, resolution="2K", quality="medium")
-                write(receipt, {**recipe, "generation_id": task["generation_id"]})
-            if not task.get("generation_id"):
-                raise ValueError(f"image submission has no confirmed ID; reconcile the Lumos task before retrying: {receipt}")
-        pending.append((output, recipe, task["generation_id"]))
-
-    def finish(item):
-        output, recipe, generation_id = item
-        with runtime.locked(str(output)):
-            receipt = output.parent / "request.json"
-            if output.is_file() and read(receipt).get("sha256") == sha(output):
                 return
-            result = lumos.wait(generation_id)
-            net.download(lumos.result_urls(result)[0], output)
+            original = folder / "source.png"
+            still(source["path"], recipe["frame"], original)
+            with Image.open(original) as image:
+                aspect = aspect_for(*image.size)
+            threads = []
+            codex_image.generate(recipe["prompt"], output, [original], aspect=aspect, on_thread=threads.append)
             with Image.open(output) as image:
                 image.verify()
-            write(receipt, {**recipe, "generation_id": generation_id, "sha256": sha(output)})
+            write(receipt, {**recipe, "generation_id": threads[-1] if threads else None, "sha256": sha(output)})
 
-    if not wait:
-        return {"references": outputs, "pending": [str(item[0]) for item in pending]}
+    pending = list(recipes.items())
     if pending:
         with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
-            list(pool.map(finish, pending))
+            list(pool.map(make, pending))
     return {"references": outputs}
 
 

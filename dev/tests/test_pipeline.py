@@ -273,7 +273,7 @@ class GateTests(unittest.TestCase):
         picture.write_bytes(b'cached')
         m.put(self.job,'references/S01-registry',[{'id':'old-prop','path':str(picture),'covers':['prop']}])
         with patch.object(m,'tail_images',return_value={'tail':'tail.png'}),\
-             patch.object(m.lumos,'submit_image_to_image') as submit:
+             patch.object(m.codex_image,'generate') as submit:
             refs=m.refs(self.job,'S01',p,s,{'use_tail':True,'references':['old-prop']})
         self.assertEqual([r['id'] for r in refs],['S01-K02-tail','old-prop'])
         submit.assert_not_called()
@@ -370,14 +370,14 @@ class MediaTests(unittest.TestCase):
             generations={}
             image_calls=[]
             video_calls=[]
-            def image_submit(refs,text,**kw):
-                self.assertEqual(kw['resolution'],'2K')
-                self.assertEqual(kw['quality'],'medium')
+            def image_gen(text,dst,refs,aspect,on_thread):
                 self.assertEqual(text,styles[style]['image'])
+                self.assertIn(aspect,m.codex_image.ASPECTS)
                 key=f'image{len(image_calls)}'
                 image_calls.append(refs)
-                generations[key]=refs[0]['path']
-                return {'generation_id':key}
+                on_thread(key)
+                shutil.copyfile(refs[0],dst)
+                return dst
             def video_submit(video,refs,text,**kw):
                 self.assertNotEqual(Path(video['path']),source)
                 self.assertEqual(video_info(Path(video['path']))['fps'],24)
@@ -389,7 +389,7 @@ class MediaTests(unittest.TestCase):
                 Path(out).parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(path,out)
             with patch.object(m.lumos,'upload',side_effect=lambda p,*a:{'path':str(p)}),\
-                 patch.object(m.lumos,'submit_image_to_image',side_effect=image_submit),\
+                 patch.object(m.codex_image,'generate',side_effect=image_gen),\
                  patch.object(m.lumos,'submit_video_edit',side_effect=video_submit) as submit,\
                  patch.object(m.lumos,'wait',side_effect=lambda key:{'generations':{'media_result':[{'media_url':generations[key]}]}}) as wait,\
                  patch.object(m.net,'download',side_effect=download):
@@ -421,10 +421,10 @@ class MediaTests(unittest.TestCase):
                 self.assertEqual(len(image_calls),2)
                 # The first conversion takes the style's example picture, if it has one; later ones the earlier result.
                 example=m.ROOT/'assets/styles'/f'{style}.jpg'
-                first=[Path(x['path']).name for x in image_calls[0][1:]]
+                first=[Path(x).name for x in image_calls[0][1:]]
                 self.assertEqual(first,[example.name] if example.is_file() else [])
                 self.assertEqual(style=='dark',example.is_file())
-                self.assertTrue(all(Path(x['path']).suffix=='.png' for x in image_calls[1][1:]))
+                self.assertTrue(all(Path(x).suffix=='.png' for x in image_calls[1][1:]))
                 self.assertEqual(video_info(Path(video_calls[1][0]['path']))['frames'],96)
                 self.assertTrue(video_calls[1][1][0]['path'].endswith('-tail.png' if suitable_tail else '-f48.png'))
                 self.assertEqual('Start from Image 1.' in video_calls[1][2],suitable_tail)
