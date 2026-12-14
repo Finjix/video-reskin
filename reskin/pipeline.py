@@ -9,16 +9,15 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 
-from lumos_api import lumos, net
+from reskin import codex_image, delivery, happywan, job as JOB, review, runtime, screening
+from reskin.common import (DELIVERY_CODEC, FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, color_args, digest,
+                           probe, read, run, sha, video_info, write)
 
-from reskin import codex_image, delivery, job as JOB, review, runtime, screening
-from reskin.common import DELIVERY_ARGS, FFMPEG, FPS, ROOT, digest, read, run, sha, video_info, write
-
-MAX_FRAMES = 720               # Seedance's 30 s input maximum
-MIN_FRAMES = lumos.VIDEO_MIN_SECONDS * FPS
+MAX_FRAMES = happywan.MAX_FRAMES
+MIN_FRAMES = happywan.MIN_FRAMES
 SLIVER = 12                    # frames: gameplay this short between original stretches is survey timing noise
-MAX_RETRIES = 2
-SHORT_SIDE = 1080              # working copies at most, deliveries exactly (Seedance 2.5's largest render size)
+MAX_RETRIES = happywan.MAX_RETRIES
+SHORT_SIDE = 1080              # working copies at most, deliveries exactly
 CRF = 16                       # every intermediate x264 encode
 IMAGE_MODEL = "codex-image_gen"           # Codex's built-in image_gen (reskin/codex_image.py)
 ASPECTS = {"9:16": 9 / 16, "16:9": 16 / 9, "3:4": 3 / 4, "4:3": 4 / 3, "1:1": 1.0, "2:3": 2 / 3, "3:2": 3 / 2,
@@ -27,7 +26,12 @@ UPLOAD_LIMIT = 8_000_000       # bytes: a larger PNG is uploaded as a JPEG
 
 
 def prompt(kind):
-    return read(ROOT / "assets/prompts.json")[kind]
+    prompts = read(ROOT / "assets/prompts.json")
+    if kind == "styles":
+        for style in prompts[kind].values():
+            for key in ("image", "video", "target"):
+                style[key] += " " + prompts["style_player"]
+    return prompts[kind]
 
 
 def look(job):
@@ -91,18 +95,14 @@ def encode(filters, *, preset="fast"):
     return ["-vf", filters, "-an", *codec(preset)]
 
 
-def ascii_only(value):
-    return all(ord(c) < 128 for c in json.dumps(value, ensure_ascii=False))
-
-
 def still(source, frame, out):
     return ff(["-i", source, "-vf", f"select=eq(n\\,{frame})", "-frames:v", "1"], out)
 
 
 def load(job):
     state = JOB.load(job)
-    if state.get("schema") != JOB.SCHEMA:
-        raise ValueError("unsupported job schema: init a new job")
+    if state.get("schema") != JOB.SCHEMA or state.get("model") != happywan.MODEL:
+        raise ValueError("unsupported job schema or model: init a new HappyWan job in a separate directory")
     return state
 
 
@@ -122,8 +122,8 @@ def working(job, sid):
 
 def reason_text(reason):
     text = (reason or "").strip()
-    if not text or not ascii_only(text):
-        raise ValueError("--reason needs an English explanation")
+    if not text:
+        raise ValueError("--reason needs a short explanation")
     return text
 
 
@@ -151,8 +151,8 @@ def frame_at(seconds, count):
 
 
 def survey(job, state, sid, at=None):
-    info = saved(job, f"catalog/{sid}") or analyze(job, state, sid)
     source = working(job, sid)
+    info = (source.is_file() and saved(job, f"catalog/{sid}")) or analyze(job, state, sid)
     folder = job / "review" / f"{sid}-survey"
     if at is not None:
         frame = frame_at(at, info["frames"])
@@ -221,23 +221,28 @@ def save_plan(job, sid, survey=None):
         if not previous:
             raise ValueError("run survey and submit its findings with plan --input")
         survey = previous
-    if not isinstance(survey, dict) or not all(k in survey for k in ("non_game", "end_card_start", "cuts", "inventory")):
-        raise ValueError("survey needs non_game, end_card_start, cuts and inventory")
+    if not isinstance(survey, dict):
+        raise ValueError("expected a survey object")
+    survey = {"non_game": [], "end_card_start": info["frames"] / FPS, "cuts": [], "inventory": [], **survey}
     ids = [item["id"] for item in survey["inventory"]]
     if len(ids) != len(set(ids)):
         raise ValueError("survey inventory IDs must be unique")
     plan = build_plan(info, survey)
-    if previous and previous != survey and any(
+    if previous and saved(job, f"plans/{sid}") != plan and any(
         next((job / folder).glob(f"{sid}-K*.json"), None)
         for folder in ("state", "image-tasks", "references")
     ):
-        raise ValueError("this source already has segment data; use a new job to change its survey")
+        raise ValueError("these cuts move existing segment boundaries; start a new job for a different timeline")
     put(job, key, survey)
     return put(job, f"plans/{sid}", plan)
 
 
 def record(job, sid, seg):
-    return saved(job, f"state/{sid}-{seg['id']}")
+    row = saved(job, f"state/{sid}-{seg['id']}")
+    if any(x.get("generation_id") and (x.get("model"), x.get("generation_mode")) != (happywan.MODEL, happywan.MODE)
+           for x in [row, *row.get("history", [])]):
+        raise ValueError("unverified video model in saved render; initialize a separate HappyWan job")
+    return row
 
 
 def predecessor(job, sid, plan, seg):
@@ -247,8 +252,7 @@ def predecessor(job, sid, plan, seg):
 
 
 def check_token(job, sid, plan, seg, generation_id=None):
-    i = plan["segments"].index(seg)
-    previous = record(job, sid, plan["segments"][i - 1]).get("generation_id") if i else None
+    previous = predecessor(job, sid, plan, seg)
     return digest([generation_id or record(job, sid, seg).get("generation_id"), previous, seg["frames"]])
 
 
@@ -258,9 +262,12 @@ def approved(job, sid, plan, seg):
 
 
 def ready(job, sid, plan, seg):
-    for prev in plan["segments"][:plan["segments"].index(seg)]:
+    # A hard cut or original insert starts an independent shot.
+    while seg["continuous"]:
+        prev = plan["segments"][plan["segments"].index(seg) - 1]
         if not approved(job, sid, plan, prev):
             raise ValueError(f"waiting for {sid}:{prev['id']}: check and approve first")
+        seg = prev
 
 
 def tail_images(job, sid, plan, seg, previous):
@@ -392,8 +399,8 @@ def refs(job, sid, plan, seg, selection=None, accept=None, covers=()):
     if not use_tail:
         times.insert(0, a)
     frame_ids = {f"{key}-f{at}": at for at in times}
-    if len(set(ids) | frame_ids.keys()) + use_tail > 30:
-        raise ValueError("a segment supports at most 30 reference images")
+    if len(set(ids) | frame_ids.keys()) + use_tail > happywan.MAX_IMAGES:
+        raise ValueError("a segment supports at most 50 reference images")
     if supplied:
         (job / f"references/{key}.json").unlink(missing_ok=True)
         put(job, selection_key, selection)
@@ -432,54 +439,86 @@ def normalize(job, sid, seg, raw, *, input_frames=None, output=None):
                "-frames:v", str(b - a)], output or job / "ai" / f"{sid}-{seg['id']}.mp4")
 
 
-def render(job, sid, plan, seg):
+def collect_render(job, sid, seg, r):
+    """Recover the local clip from the saved download or generation ID, without submitting again."""
+    key = f"{sid}-{seg['id']}"
+    raw = job / "raw" / f"{key}-{r['generation_id']}.mp4"
+    if not raw.is_file() or (r.get("raw_sha256") and sha(raw) != r["raw_sha256"]):
+        lumos, net = runtime.require_lumos()
+        try:
+            result = lumos.wait(r["generation_id"])
+        except lumos.GenerationFailed as error:
+            happywan.verify(error.generation, r["generation_id"], failed=True)
+            service_failure(job, key, r["generation_id"], error)
+            put(job, f"state/{key}", {k: v for k, v in r.items() if k not in ("generation_id", "status", "prompt")})
+            raise RuntimeError(f"{error}; recorded as a service failure: rerun render to submit again") from None
+        happywan.verify(result, r["generation_id"])
+        net.download(lumos.result_urls(result)[0], raw)
+    result = normalize(job, sid, seg, raw, input_frames=r.get("input_frames"))
+    r.update(status="done", raw_sha256=sha(raw), video_sha256=sha(result))
+    return put(job, f"state/{key}", r)
+
+
+def render_available(job, sid, seg, r):
+    video = job / "ai" / f"{sid}-{seg['id']}.mp4"
+    return bool(r.get("status") == "done" and r.get("generation_id") and video.is_file()
+                and (not r.get("video_sha256") or sha(video) == r["video_sha256"]))
+
+
+def render(job, sid, plan, seg, *, submit_only=False, recover_id=None):
     ready(job, sid, plan, seg)
     key = f"{sid}-{seg['id']}"
     r = record(job, sid, seg)
     if r.get("frames") and r["frames"] != seg["frames"]:
         raise ValueError("segment frames changed: explicitly redo this segment")
-    if r.get("status") == "done" and approved(job, sid, plan, seg):
-        return r
-    references = saved(job, f"references/{key}", [])
     previous = predecessor(job, sid, plan, seg)
+    if recover_id:
+        if r.get("status") != "submitting" or r.get("after") != previous:
+            raise ValueError("recovery requires an unacknowledged submission for this segment")
+        happywan.recover(recover_id, r["prompt"], r.get("history", []))
+        r.update(status="submitted", generation_id=recover_id)
+        put(job, f"state/{key}", r)
+    if r.get("status") == "submitting":
+        raise ValueError("unacknowledged HappyWan submission; use render --segment with --generation-id to recover")
+    if r.get("status") == "submitted" and r.get("after") == previous:
+        return r if submit_only else collect_render(job, sid, seg, r)
+    references = saved(job, f"references/{key}", [])
+    basis = digest([previous, [[x["id"], x.get("generation_id")] for x in references]])
+    if r.get("status") == "done" and r.get("after") == previous and (
+            not references or approved(job, sid, plan, seg) or r.get("references") == basis):
+        return r if render_available(job, sid, seg, r) or submit_only else collect_render(job, sid, seg, r)
     if not references or saved(job, f"references/{key}-dependency").get("previous") != previous:
         raise ValueError("run refs first")
-    basis = digest([previous, [[x["id"], x.get("generation_id")] for x in references]])
-    if r.get("status") == "done" and r.get("references") == basis:
-        return r
-    if r.get("generation_id") and r.get("references") != basis:
-        attempt = {**{k: v for k, v in r.items() if k != "history"}, "superseded": "references changed"}
-        r = put(job, f"state/{key}", {"history": [*r.get("history", []), attempt]})
+
+    attempts = r.get("submissions", len(r.get("history", [])) + bool(r.get("generation_id")))
+    if attempts >= 1 + MAX_RETRIES:
+        raise ValueError("HappyWan exhausted the initial edit and 10 retries; select a completed take")
+    lumos, _ = runtime.require_lumos()
     a, b = seg["frames"]
     clip = job / "segments" / f"{key}.mp4"
     input_frames = max(MIN_FRAMES, b - a)
-    if not clip.is_file() or (not r.get("generation_id") and video_info(clip)["frames"] != input_frames):
+    if not clip.is_file() or video_info(clip)["frames"] != input_frames:
         ff(["-ss", str(a / FPS), "-i", working(job, sid),
-            *encode(f"fps={FPS},trim=end_frame={b - a},tpad=stop_mode=clone:stop_duration={lumos.VIDEO_MIN_SECONDS}"),
+            *encode(f"fps={FPS},trim=end_frame={b - a},tpad=stop_mode=clone:stop_duration={VIDEO_MIN_SECONDS}"),
             "-frames:v", str(input_frames)], clip)
-    if clip.stat().st_size > 190_000_000:
+    if clip.stat().st_size > happywan.MAX_BYTES:
         raise ValueError("reference clip exceeds upload limit")
-    if not r.get("generation_id"):
-        uses_tail = references[0]["id"] == f"{key}-tail"
-        text = look(job)["video"] + (" " + prompt("continuation") if uses_tail else "")
-        started = lumos.submit_video_edit(lumos.upload(clip, "video-to-video"),
-                                          [lumos.upload(upload_copy(Path(x["path"])), "video-to-video")
-                                           for x in references], text)
-        r.update(generation_id=started["generation_id"], status="submitted", prompt=text, frames=seg["frames"],
-                 references=basis, after=previous, input_frames=input_frames)
-        put(job, f"state/{key}", r)
-    try:
-        result = lumos.wait(r["generation_id"])
-    except lumos.GenerationFailed as error:
-        service_failure(job, key, r["generation_id"], error)
-        put(job, f"state/{key}", {k: v for k, v in r.items() if k not in ("generation_id", "status", "prompt")})
-        raise RuntimeError(f"{error}; recorded as a service failure: rerun render to submit again") from None
-    raw = job / "raw" / f"{key}-{r['generation_id']}.mp4"
-    if not raw.is_file():
-        net.download(lumos.result_urls(result)[0], raw)
-    normalize(job, sid, seg, raw, input_frames=r.get("input_frames"))
-    r.update(status="done")
-    return put(job, f"state/{key}", r)
+    uses_tail = references[0]["id"] == f"{key}-tail"
+    text = look(job)["video"] + (" " + prompt("continuation") if uses_tail else "")
+    text += "\n" + happywan.guidance(style=True)
+    video = lumos.upload(clip, "video-to-video")
+    images = [lumos.upload(upload_copy(Path(x["path"])), "video-to-video") for x in references]
+    if r.get("generation_id"):
+        attempt = {**{k: v for k, v in r.items() if k != "history"}, "superseded": "references changed"}
+        r = {"history": [*r.get("history", []), attempt]}
+    r.update(model=happywan.MODEL, generation_mode=happywan.MODE, submissions=attempts + 1,
+             status="submitting", prompt=text, frames=seg["frames"], retries=attempts,
+             references=basis, after=previous, input_frames=input_frames)
+    put(job, f"state/{key}", r)
+    gid = happywan.submit(lumos, video, images, text)
+    r.update(generation_id=gid, status="submitted")
+    put(job, f"state/{key}", r)
+    return r if submit_only else collect_render(job, sid, seg, r)
 
 
 def pieces(plan):
@@ -491,26 +530,37 @@ def pieces(plan):
 def assemble(job, state, sid, plan, output=None):
     info = saved(job, f"catalog/{sid}")
     w, h = target_size(info["width"], info["height"])
-    clips = []
-    for row in pieces(plan):
-        a, b = row["frames"]
-        source = working(job, sid) if row["original"] else job / "ai" / f"{sid}-{row['id']}.mp4"
-        out = job / "work/join" / f"{sid}-{a}.mp4"
-        ff(["-ss", str(a / FPS if row["original"] else 0), "-i", source,
-            *encode(f"scale={w}:{h},setsar=1,fps={FPS}"), "-frames:v", str(b - a)], out)
-        clips.append(out)
-    manifest = job / "work" / f"{sid}-concat.txt"
-    manifest.write_text("".join("file '" + str(p.resolve()).replace("\\", "/").replace("'", "'\\''") + "'\n"
-                                for p in clips), encoding="utf-8")
     original = next(s for s in state["sources"] if s["id"] == sid)
-    output = output or job / "work" / f"{sid}-candidate.mp4"
-    args = ["-f", "concat", "-safe", "0", "-i", manifest]
-    if video_info(original["path"])["audio"]:
-        args += ["-i", original["path"], "-map", "0:v:0", "-map", "1:a:0", "-af", "apad"]
+    streams = probe(original["path"])
+    inputs = ["-threads:v", "3", "-i", original["path"]]
+    graph = []
+    # Decode the original once. Non-game frames and the end card never go through a work-copy encode.
+    originals = len(plan["originals"])
+    if originals:
+        split = f",split={originals}" if originals > 1 else ""
+        graph.append(f"[0:v:0]fps={FPS}{split}" + "".join(f"[src{i}]" for i in range(originals)))
+    orig_index = generated = 0
+    labels = []
+    for index, row in enumerate(pieces(plan)):
+        a, b = row["frames"]
+        if row["original"]:
+            source, start = f"src{orig_index}", a
+            orig_index += 1
+        else:
+            generated += 1
+            inputs.extend(["-threads:v", "2", "-i", job / "ai" / f"{sid}-{row['id']}.mp4"])
+            source, start = f"{generated}:v:0", 0
+        labels.append(f"[p{index}]")
+        graph.append(f"[{source}]trim=start_frame={start}:end_frame={start + b - a},setpts=PTS-STARTPTS,"
+                     f"scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p{labels[-1]}")
+    graph.append("".join(labels) + f"concat=n={len(labels)}:v=1:a=0,settb=1/{FPS},setpts=N[out]")
+    audio = ["-map", "0:a", "-af", "apad"] if any(s["codec_type"] == "audio" for s in streams["streams"]) else []
     count = plan["total"]
-    ff([*args, *DELIVERY_ARGS, "-t", str(count / FPS)], output)
-    if abs(video_info(output)["duration"] - count / FPS) > 1 / FPS + .001:
-        raise ValueError("assembled duration differs by more than one frame")
+    output = output or job / "work" / f"{sid}-candidate.mp4"
+    ff([*inputs, "-filter_complex_threads", "3", "-filter_complex", ";".join(graph), "-map", "[out]", *audio,
+        *DELIVERY_CODEC, "-enc_time_base:v", f"1/{FPS}", *color_args(streams), "-t", str(count / FPS)], output)
+    if video_info(output)["frames"] != count:
+        raise ValueError(f"assembled frame count differs from the plan ({count} frames)")
     return output
 
 
@@ -545,7 +595,9 @@ def check(job, sid, plan, seg, generation_id=None, at=None):
     size = (info["width"], info["height"])
     evidence = review.sheets(source, a, b, size, folder, result)
     evidence.update(screen_segment(source, a, b, size, folder, result, seg["id"]))
-    data = {"token": token, "generation_id": generation_id, "source_video": str(source),
+    for flag in evidence["flags"]:
+        flag["seconds"] = (a + flag["frame"]) / FPS
+    data = {"id": seg["id"], "token": token, "generation_id": generation_id, "source_video": str(source),
             "source_range": [a / FPS, b / FPS], "result_video": str(result), "target_style": look(job)["target"], **evidence}
     if generation_id == current:
         put(job, f"checks/{key}", data)
@@ -590,13 +642,13 @@ def approve(job, sid, plan, seg, reason=None):
 def redo(job, sid, plan, seg, reason):
     reason = reason_text(reason)
     r = record(job, sid, seg)
-    if not r.get("generation_id"):
-        raise ValueError("no generation to redo")
+    if not r.get("generation_id") or r.get("status") != "done":
+        raise ValueError("collect the completed generation with render before redo")
     if r.get("retries", 0) >= MAX_RETRIES:
-        raise ValueError("two retries exhausted: compare the three versions and use select-best")
+        raise ValueError("10 retries exhausted: compare available versions and use select-best")
     history = [*r.get("history", []), {**{k: v for k, v in r.items() if k != "history"}, "review_note": reason}]
     return put(job, f"state/{sid}-{seg['id']}", {"retries": r.get("retries", 0) + 1, "history": history,
-                                                 "reason": reason})
+                                                 "submissions": r.get("submissions", len(history)), "reason": reason})
 
 
 def select_best(job, sid, plan, seg, generation_id, reason):
@@ -605,22 +657,26 @@ def select_best(job, sid, plan, seg, generation_id, reason):
     r = record(job, sid, seg)
     attempts = [*r.get("history", []), {k: v for k, v in r.items() if k != "history"}]
     finished = {x.get("generation_id"): x for x in attempts if x.get("status") == "done" and not x.get("superseded")}
-    if r.get("retries", 0) < MAX_RETRIES or len(finished) < MAX_RETRIES + 1:
-        raise ValueError("select-best requires the initial result and two completed quality retries")
+    if r.get("status") == "submitted":
+        raise ValueError("finish collecting the submitted generation with render before selecting a take")
     if generation_id not in finished:
-        raise ValueError("select a completed generation of the current references")
+        raise ValueError(f"select a completed generation: {', '.join(finished) or 'none'}")
+    chosen = finished[generation_id]
+    if chosen.get("after") != predecessor(job, sid, plan, seg):
+        raise ValueError("the previous segment changed after this render: run refs and render again")
     raw = job / "raw" / f"{sid}-{seg['id']}-{generation_id}.mp4"
     if not raw.is_file():
         raise ValueError("selected raw result is missing")
-    normalize(job, sid, seg, raw, input_frames=finished[generation_id].get("input_frames"))
+    if r.get("generation_id") != generation_id or not (job / "ai" / f"{sid}-{seg['id']}.mp4").is_file():
+        normalized = normalize(job, sid, seg, raw, input_frames=chosen.get("input_frames"))
+        chosen = {**chosen, "raw_sha256": sha(raw), "video_sha256": sha(normalized)}
     put(job, f"review/{sid}-{seg['id']}-best-selection",
         {"generation_id": generation_id, "reason": reason, "attempts": attempts,
          "check_at_selection": saved(job, f"checks/{sid}-{seg['id']}")})
-    r.update(generation_id=generation_id, status="done", input_frames=finished[generation_id].get("input_frames"),
-             history=[x for x in attempts if x.get("generation_id") != generation_id],
-             acceptance={"mode": "best_available", "reason": reason})
-    put(job, f"state/{sid}-{seg['id']}", r)
-    r["approved"] = check_token(job, sid, plan, seg)
+    history = [x for x in attempts if x.get("generation_id") and x["generation_id"] != generation_id]
+    r = {**chosen, "retries": r.get("retries", 0), "history": history, "submissions": r.get("submissions", len(finished)),
+         "acceptance": {"mode": "best_available", "reason": reason},
+         "approved": check_token(job, sid, plan, seg, generation_id)}
     return put(job, f"state/{sid}-{seg['id']}", r)
 
 
@@ -665,7 +721,71 @@ def segment_command(command, job, sid, plan, seg, args):
         return select_best(job, sid, plan, seg, args.generation_id, args.reason)
     if command == "approve":
         return approve(job, sid, plan, seg, args.reason)
-    return render(job, sid, plan, seg)
+    return render(job, sid, plan, seg, submit_only=args.submit_only, recover_id=args.generation_id)
+
+
+def style_delivery(command, job, state, sid, plan, args):
+    """Resolve the current takes. Only assembly is allowed to rebuild missing review material."""
+    report = []
+    rows, versions = [], []
+    for i, seg in enumerate(plan["segments"]):
+        name = f"{sid}-{seg['id']}"
+        r = record(job, sid, seg)
+        token = check_token(job, sid, plan, seg)
+        row = saved(job, f"checks/{name}")
+        result = job / "ai" / f"{name}.mp4"
+        rendered = render_available(job, sid, seg, r) and r.get("after") == predecessor(job, sid, plan, seg)
+        checked = rendered and row.get("token") == token and delivery.evidence_ready(row)
+        if command == "status":
+            next_step = None
+            if r.get("status") == "submitting":
+                next_step = "render --segment " + sid + ":" + seg["id"] + " --generation-id <id>"
+            elif not rendered:
+                previous = predecessor(job, sid, plan, seg)
+                resumable = r.get("generation_id") and r.get("after") == previous
+                has_refs = (saved(job, f"references/{name}") and
+                            saved(job, f"references/{name}-dependency").get("previous") == previous)
+                next_step = "render" if resumable or has_refs else "refs"
+            elif i + 1 < len(plan["segments"]) and plan["segments"][i + 1]["continuous"]:
+                if not approved(job, sid, plan, seg):
+                    next_step = "approve" if checked else "check"
+            report.append({"segment": seg["id"], "generation_id": r.get("generation_id"),
+                           "status": r.get("status", "waiting"), "retries": r.get("retries", 0),
+                           "approved": approved(job, sid, plan, seg), "next": next_step})
+            if not checked:
+                continue
+        elif not rendered:
+            raise ValueError(f"render the current {sid}:{seg['id']} before assembly")
+        elif not checked:
+            if command == "publish":
+                raise ValueError(f"run assemble to rebuild the checks for {sid}:{seg['id']}")
+            row = check(job, sid, plan, seg)
+        rows.append(row)
+        versions.append([token, sha(result)])
+    if command == "status":
+        for item in report:
+            if item["next"]:
+                return {"segments": report, "next": item["next"], "segment": f"{sid}:{item['segment']}"}
+        if len(rows) < len(report):
+            return {"segments": report, "next": "assemble"}
+    flags = delivery.segment_flags(rows)
+    source = next(s for s in state["sources"] if s["id"] == sid)
+    original = JOB.check_source(source, content=True)
+    findings = saved(job, f"survey/{sid}")
+    context = digest([source, state["style"], plan, versions, findings, flags])
+    folder = job / "final-review" / sid
+    dest = Path(state["delivery_dir"]) / f"{source['name']}_{sid}_{state['style']}.mp4"
+    if command == "status":
+        return {"segments": report, **delivery.progress(folder, context, folder / "delivery.json")}
+    if command == "publish":
+        return delivery.publish(folder, context, delivery.review_input(args), dest, folder / "delivery.json")
+    info = video_info(original)
+    return delivery.stage(folder, original, context, lambda path: assemble(job, state, sid, plan, path),
+                          args.candidate, size=target_size(info["width"], info["height"]), segment_reports=rows,
+                          seams=[s["frames"][0] for s in plan["segments"] if s["continuous"]],
+                          audio_tracks=info["audio_tracks"], flags=flags, card_seconds=findings.get("end_card_start"),
+                          actions=[f"{s['id']} ({s['frames'][0]/FPS:.2f}–{s['frames'][1]/FPS:.2f}s)"
+                                   for s in plan["segments"]] or ["Original footage"])
 
 
 def source_command(command, job, state, sid, args, selected):
@@ -674,42 +794,16 @@ def source_command(command, job, state, sid, args, selected):
     if command == "survey":
         return survey(job, state, sid, args.at)
     if command == "plan":
+        if not working(job, sid).is_file() or not saved(job, f"catalog/{sid}"):
+            analyze(job, state, sid)
         return save_plan(job, sid, read(args.input) if args.input else None)
     plan = saved(job, f"plans/{sid}")
     if not plan:
+        if command == "status":
+            return {"next": "plan" if (job / "review" / f"{sid}-survey").is_dir() else "survey"}
         raise ValueError("run plan first")
-    if command in ("assemble", "publish"):
-        if not all(approved(job, sid, plan, s) for s in plan["segments"]):
-            raise ValueError("all segments must be approved before delivery")
-        rows = []
-        versions = []
-        for seg in plan["segments"]:
-            row = saved(job, f"checks/{sid}-{seg['id']}")
-            token = check_token(job, sid, plan, seg)
-            if row.get("token") != token or "flags" not in row:
-                raise ValueError(f"run check for the selected {sid}:{seg['id']} before final review")
-            rows.append(row)
-            versions.append([token, sha(job / "ai" / f"{sid}-{seg['id']}.mp4")])
-        flags = delivery.segment_flags(rows)
-        source = next(s for s in state["sources"] if s["id"] == sid)
-        original = Path(source["path"])
-        if sha(original) != source["sha256"]:
-            raise ValueError("source changed; initialize the new source in its own job")
-        survey = saved(job, f"survey/{sid}")
-        context = digest([source, state["style"], plan, versions, survey, flags])
-        folder = job / "final-review" / sid
-        dest = Path(state["delivery_dir"]) / f"{source['name']}_{sid}_{state['style']}.mp4"
-        if command == "publish":
-            return delivery.publish(folder, context, read(args.input), dest, folder / "delivery.json")
-        info = video_info(original)
-        return delivery.stage(folder, original, context, lambda path: assemble(job, state, sid, plan, path),
-                              args.candidate, size=target_size(info["width"], info["height"]),
-                              audio_tracks=int(info["audio"]), flags=flags, card_seconds=survey.get("end_card_start"),
-                              actions=[f"{s['id']} ({s['frames'][0]/FPS:.2f}–{s['frames'][1]/FPS:.2f}s)"
-                                       for s in plan["segments"]] or ["Original footage"])
-    if command == "status":
-        return [{**record(job, sid, s), "segment": s["id"], "approved": approved(job, sid, plan, s)}
-                for s in plan["segments"]]
+    if command in ("assemble", "publish", "status"):
+        return style_delivery(command, job, state, sid, plan, args)
     wanted = args.segment or next((x for x in selected if x.startswith(sid + ":")), None)
     if wanted:
         seg = next((s for s in plan["segments"] if f"{sid}:{s['id']}" == wanted), None)
@@ -735,10 +829,13 @@ def main():
     p.add_argument("--segment")
     p.add_argument("--generation-id")
     p.add_argument("--at", type=float, help="full-size frame at seconds from the start of the source (survey) or segment (check)")
-    p.add_argument("--only", nargs="*", help="source/segment IDs, or V01 V02 ... for element variants")
+    p.add_argument("--only", nargs="+", help="source/segment IDs, or V01 V02 ... for element variants")
     p.add_argument("--accept", help="record the inspected reference's generation ID (refs)")
     p.add_argument("--covers", nargs="*", default=[], help="inventory IDs visible in the accepted reference")
-    p.add_argument("--reason", help="English explanation (redo, select-best, or approve despite screening flags)")
+    p.add_argument("--reason", help="short review or retry note in any language")
+    p.add_argument("--reviewed", metavar="ID", help="publish: confirm full playback and review of this review_id")
+    p.add_argument("--card-frame", type=int, help="publish: observed first end-card frame on the 24 fps clock")
+    p.add_argument("--submit-only", action="store_true", help="render: save submission IDs and return before polling")
     p.add_argument("--redo", action="store_true", help="explicitly redo this segment's reference images")
     args, extra = p.parse_known_args()
     if args.command in ("auth", "login", "runtime"):
@@ -759,19 +856,35 @@ def main():
             raise ValueError("--job-dir is required")
         job = args.job_dir.resolve()
         state = load(job)
-        if args.candidate and (args.command != "assemble" or len(args.only or []) != 1):
-            raise ValueError("--candidate requires assemble --only <one source or variant>")
-        if args.command == "publish" and (not args.input or len(args.only or []) != 1):
-            raise ValueError("publish requires --only <one source or variant> --input <completed final review.json>")
+        if args.submit_only and args.command != "render":
+            raise ValueError("--submit-only applies to render")
+        if args.candidate or args.command == "publish":
+            items = state["variants" if state["style"] == "elements" else "sources"]
+            if not args.only and len(items) == 1:
+                args.only = [items[0]["id"]]
+            if len(args.only or []) != 1:
+                raise ValueError("select one source or variant with --only")
+        if args.candidate and args.command != "assemble":
+            raise ValueError("--candidate applies to assemble")
+        if args.command == "publish":
+            if bool(args.input) == bool(args.reviewed) or (args.input and (args.reason or args.card_frame is not None)):
+                raise ValueError("publish takes --reviewed <id> --reason <observations> or --input <review.json>")
+            if args.reviewed:
+                reason_text(args.reason)
+        elif args.reviewed or args.card_frame is not None:
+            raise ValueError("--reviewed and --card-frame apply to publish")
         if args.command in ("assemble", "publish") and (args.segment or any(":" in s for s in args.only or [])):
             raise ValueError("select whole sources or variants for final review")
         if state["style"] == "elements":
             from reskin import elements
             return elements.dispatch(args, job, state)
+        if args.command == "render" and args.generation_id and not args.segment:
+            raise ValueError("recover one unacknowledged render with --segment and --generation-id")
         if args.command in ("approve", "redo", "select-best") and not args.segment:
             raise ValueError("--segment is required for approve, redo and select-best")
         if args.input and not (
-            (args.command == "plan" and len(args.only or []) == 1 and ":" not in args.only[0])
+            (args.command == "plan" and (len(args.only or []) == 1 and ":" not in args.only[0]
+                                         or not args.only and len(state["sources"]) == 1))
             or (args.command == "refs" and args.segment)
             or args.command == "publish"
         ):
@@ -784,8 +897,14 @@ def main():
             raise ValueError("--at applies to survey or check")
         errors = []
         selected = args.only or []
-        if args.command in ("assemble", "publish") and set(selected) - {s["id"] for s in state["sources"]}:
-            raise ValueError("unknown source for final review")
+        known = {s["id"] for s in state["sources"]}
+        owners = [key.split(":")[0] for key in selected]
+        if set(owners) - known or len(owners) != len(set(owners)):
+            raise ValueError("select each known source once, e.g. --only S01 S02")
+        if args.segment:
+            owner = args.segment.split(":")[0]
+            if owner not in known or (selected and selected != [owner]) or ":" not in args.segment:
+                raise ValueError("--segment must name one selected segment, e.g. S01:K02")
         for source in state["sources"]:
             sid = source["id"]
             if selected and not any(x == sid or x.startswith(sid + ":") for x in selected):
@@ -793,9 +912,10 @@ def main():
             if args.segment and not args.segment.startswith(sid + ":"):
                 continue
             try:
+                JOB.check_source(source, content=args.command in ("refs", "render"))
                 with nullcontext() if args.command == "status" else runtime.locked(str(job / sid)):
                     result = source_command(args.command, job, state, sid, args, selected)
-                print(json.dumps({"source": sid, "result": result}, ensure_ascii=False))
+                print(json.dumps({"source": sid, "result": result}, ensure_ascii=False), flush=True)
             except (ValueError, RuntimeError, OSError, KeyError) as e:
                 errors.append(f"{sid}: {e}")
         if errors:

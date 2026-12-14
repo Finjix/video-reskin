@@ -1,44 +1,75 @@
-# Review
+# 复核和发布
 
-## Video segments
-
-Style and element reviews share these steps. Open each sheet returned by `check` and scan the complete segment in time order. Each sheet shows the source and the result at the same moment, sampled six times per second; element sheets add a difference panel that marks changed areas in red. Use `check --at <seconds>` for an independent full-size image from each video. When stills leave motion unclear, play the reported source range and the result at normal speed, or the element `motion_clips`.
-
-### Screening
-
-`check` also decodes every frame of both videos and compares them in blocks of about 64 source pixels. It returns `flags`, a `strips` image per flag, and a `timeline` of the segment. A strip shows six consecutive frames of the source, the result and their difference, with full-resolution crops of the flagged area around the peak frame, so one-frame flashes and small details are visible. Element checks also strip every join where the picture switches between the original and a generation or between two generations.
-
-- `flicker`: the result changes between consecutive frames far more than the source at the same place.
-- `seam-jump`: the same at a join between sources.
-- Element checks only: `dropout` (the replacement vanishes for a moment), `spread` (the change suddenly covers far more of the picture), `wide-change` (most of the picture differs from the source), `unchanged` (no visible replacement) and `outside-change` (a frame without an active target differs from the source).
-
-Flags direct attention; they do not replace the sheets. Open every strip. Confirm a flag as a defect, or explain why it is acceptable, for example when the source shows the same flash, explosion or cut at that moment. Review unflagged segments just as fully.
-
-Judge style against the task's target and quality by what a viewer sees during normal playback. Flag visible style gaps, unexpected changes in content or movement, and noticeable artifacts. Tolerate subtle texture differences, brief minor clipping and small shape inconsistencies. Treat defects present in the source as part of the baseline.
-
-For UI, HUD and text, tolerate mild blur, ghosting and deformation during changes if placement stays stable and the elements look normal when static. Flag obvious drift, severe distortion, persistent defects or major missing or added elements.
-
-Run `approve --segment S01:K01` once the current result passes inspection. A segment with flags needs `approve --segment S01:K01 --reason "<English: why each flag is acceptable>"`; the reason is stored with the approval. For a noticeable defect, run `redo --segment S01:K01 --reason "<English description and time range>"`, then render and inspect again. Each segment allows two quality retries. If all three versions fall short, inspect earlier versions with `check --segment S01:K01 --generation-id <id>`. Use `select-best --segment S01:K01 --generation-id <id> --reason "<comparison and remaining defects>"` to record the choice and proceed.
-
-## Reference images
-
-Open the source and converted image files reported by `refs` at full size. Record inventory items visibly rendered in the target style. Each logo and piece of text, including numbers, warnings and HUD labels, must keep its original content, lettering, font, color, shape, size and position. Preserve any existing blur, occlusion or overlap. Accept a conforming result with `refs --accept`. Replace a defective image with `refs --redo` before rendering.
+命令从仓库根目录执行，下文省略 `python -m reskin` 和 `--job-dir <工作目录>`。
 
 ## Final MP4
 
-Run these commands from the repository root with the job directory and a single variant ID (use a source ID such as `S01` for a style conversion).
+`assemble` 可在片段生成完成后直接执行。它补齐分段检查，验证实际候选 MP4 的解码、尺寸、帧时钟、时长和音轨格式，输出对照页、告警和验收 ID。相同输入的完整候选可复用。返修时用 `assemble --only V01 --candidate <修好的成片.mp4>` 导入实际文件。换画风把 `V01` 换成 `S01`。
+
+1. 打开返回的 `review_page`。右侧是带原声的实际候选，左侧是原片的 24 fps 静音对照。原速看完，核对镜头速度、动作、声音落点和同屏物件。必要时另开原片听原声。播放器同步会受浏览器解码影响，切点以帧号和对照图为准。
+2. 点帧号跳转，左右方向键逐帧查看。点告警名称打开连帧图。检查每处告警及镜头交界，重点看目标进出、遮挡、交接和再出现。下方可展开整片和每个片段的原片、结果与差异图。
+3. 对照第一帧尾板和前后游戏画面，确认没有提前切回原画面、闪帧或错误图案。帧号从零开始。例子中的第 432 帧对应 18 秒。检查出缺陷时修好再 `assemble`。无法完成原速复核时保留候选，并说明未完成的项目。
+4. 复核通过后选择一种记录方式。发布前校验候选哈希、计划和生成版本。发布成功会留下 `delivery.json` 收据。
+
+### 局部色差闪烁
+
+换元素时检查完整成片的每对相邻帧。先把原片对齐到交付时钟，在原片颜色平稳的小区域比较两帧「候选减原片」的变化。亮度和单通道都检查，运动物体、纹理边缘和明显不同的目标色尽量排除。检查图最长边 480 像素。9×9 窗口中至少 32 个有效像素亮度差达到 5 或任一通道差达到 7 时，记为需修复。阈值独立于全局运动量。
+
+查看 `surface_report` 指向的 `surface.json`。每条 `samples` 依次记录当前帧号、超差像素数、检查图上的中心横纵坐标。`blocked` 为左闭右开区间，帧号指跳变后的第一张画面。复核页的「局部色差闪烁」展示最高分位置的前后两帧。零超标仍需原速检查，尤其是运动纹理、渐变、物体边缘和真实光效。
+
+修复只取同一时刻的原片背景，复用检测到的底色范围，避免只改一帧产生新的跳变。首轮导出后检查整片。若仍有超标帧对且数量没有增加，再从最初的输入导出一次。仅在残留位置的前后约四分之一秒内，逐渐加大近似曝光偏差和半透明拖影的修正力度。两轮共用检测标准，保留原始告警与试片记录。只有通过对比、没有新增阻断的改善才会被采纳。未解决的超标帧对会阻止发布。
+
+检查网内、手中、滚筒内和岸边是否有原物回露、目标截断、重影或提前清空。运行 [HappyWan 本地修复](happywan.md#换元素的局部色差) 或普通换元素组装后，若还有阻断，按最差帧定位并调整合成范围，再提交实片检查。
+
+### 接缝和动作
+
+修正字幕时对齐字形，保留周围的画面坐标。对照模型原始片段和真实导出，检查字幕上下的木板接缝、围栏与设备边线，尤其注意运镜穿过文字时有无弯曲。
+
+每个连续接缝都要检查，即使低于闪烁阈值。整幅画面相对原片的额外变化也会触发 `seam-jump`。检查前后至少半秒以及叠化起点、中点和终点，比较主角、鱼群、渔网、货物、光源与背景的位置和亮度。跳变时先检查对齐和残留，再调整重叠区间、叠化或重做。仍有跳变告警时必须逐项填写详细复核记录，简短记录不能放行。
+
+按[区域检查说明](happywan.md#区域检查)为主角、运输中的物件和应清空的设备设置检查。换元素仅准一类目标改动。用 `preserved` 跟踪非目标人物从首次入画到排队停下的过程。换画风用 `material` 对比同一块地面、水面与固定光源在接缝前后几秒的变化。对照页可点开最差帧。出现 `repairs` 必须处理，修后重新组装。特征匹配无法替代检查真实轮廓和运动。
+
+### 简短记录
 
 ```powershell
-python -m reskin assemble --job-dir <job> --only V01
-# For an externally edited candidate, stage the actual finished encode instead.
-python -m reskin assemble --job-dir <job> --only V01 --candidate <repaired.mp4>
-python -m reskin publish --job-dir <job> --only V01 --input <completed-review.json>
+python -m reskin publish --job-dir $job --only V01 --reviewed <review_id> --card-frame 432 --reason "原速看完，装车和卸货声同步。两处亮光与原片拾取特效同步，尾板前没有回闪。"
 ```
 
-1. Open the returned `candidate` and play it end to end at normal speed with sound. Compare key actions with the original. Use `source_at_24fps` for frame-number comparisons and the original for sound. Check camera speed, motion cadence, contact and sound timing. Record what you actually watched in a copy of `template`. Set `watched_full_speed` only after playback.
-2. For each entry in `actions`, record the time or frame interval and the visible sequence. Follow each target through movement, occlusion, handoff, exit and reappearance. In `protected_content`, describe what happens to the surrounding characters, cash, equipment, counters and UI at those moments. For example, follow the fish into the net and onto the processing line, then look at the pot before and after ignition while the fish is elsewhere.
-3. Locate the first end-card frame independently on the source and the candidate. Enter both zero-based frame numbers on the 24 fps clock. Use the frame count for a film without an end card. Inspect the last few gameplay frames for a premature switch back to the original, then the first end-card frames, and describe both sides in `boundary_observation`. The returned boundary sheet shows the surveyed cut when available. Inspect any `early-return` alert for an edit that disappears just before the title and any `end-card-change` alert for a persistent difference inside the title. Resolve a disagreement with the source survey or edit before delivery.
-4. Inspect the final comparison pages, all final strips and the segment strips. Record every ID once in `flag_groups`. Group several IDs only when the same observed cause explains them, for example `{"ids":["K01-F01","FINAL-F02"],"disposition":"source_match","reason":"The same pickup flash is visible on the original and the candidate at 4.2 s."}`. Use `source_match`, `intended_change`, `fixed_in_candidate` or `accepted_limitation` to record the outcome. For a repair, check that the original alert is resolved on the staged candidate and look for new defects around the repair. If a defect remains, fix the candidate and stage it again, or document a previously accepted tradeoff with its time and visible effect. Keep unresolved defects pending.
-5. Submit the completed review using `publish`. Publication verifies the candidate SHA-256, current plan and generations, action observations, card frames and full flag coverage. The delivery receipt records the review and checksum. A changed candidate needs its own review. For older jobs with missing flag or join strips, rerun the relevant segment or variant `check` to rebuild evidence.
+`--reviewed` 表示已实际检查对应候选及相关告警。用自己的观察替换示例，记录可见问题和已接受的取舍。收据会关联本次候选 SHA-256、全部告警 ID 和这段总结。已规划尾板时必须给出实测的 `--card-frame`。无尾板或未规划切点时可以省略，未规划时仍需检查结尾。单一交付对象可省略 `--only`。
 
-When updating a legacy delivery that predates publication receipts, verify its filename and SHA-256 against the previous handoff. Add that recorded hash as `previous_delivery_sha256` in the completed review. The publisher checks it against the existing file before replacing it.
+### 详细记录
+
+需要逐项记录、交接多人复审或处理旧文件时，复制返回的 `template`，按下表填写，执行 `publish --only V01 --input <review.json>`。
+
+| 字段 | 记录内容 |
+| --- | --- |
+| `review_id`、`sha256` | 保留候选的原值 |
+| `watched_full_speed`、`playback_and_audio` | 原速看完后设为 true，写明播放和原声核对结果 |
+| `actions`、`protected_content` | 每个动作及周边角色、货物、现金、文字的变化 |
+| `source_card_frame`、`candidate_card_frame`、`boundary_observation` | 双方尾板首帧及两侧观察，无尾板填总帧数 |
+| `flag_groups` | 每个告警 ID 出现一次，同一成因可归组。填写 `ids`、`reason` 和 `disposition` |
+
+`disposition` 取 `source_match`、`intended_change`、`fixed_in_candidate` 或 `accepted_limitation`。没有发布收据的旧交付需要核对先前交付的文件名与哈希，确认后在详细记录中填 `previous_delivery_sha256`。同名但内容不同的无关文件受保护。
+
+## Video segments
+
+提前看某一段用 `check`。换画风的 `check --segment S01:K02 --at 1.5` 按段内秒数取原尺寸帧，换元素的 `check --only V01 --at 1.5` 按原片时间取帧。对照页每秒 6 个采样，自动筛查逐帧运行。换元素另有原始帧率的动态对照片 `motion_clips`。
+
+- 继续同一镜头前，确认上段动作和尾帧稳定，执行 `approve --segment S01:K01`。有告警时用 `--reason` 说明观察。换元素可用 `approve --only V01 --reason "<共同结论>"` 批量记录，个别段结论不同则指定 `--segment V01:K01`。
+- 用 `check --segment V01:K01 --generation-id <id>` 比较旧版。`select-best --segment V01:K01 --generation-id <id> --reason "<选择理由>"` 可随时选回已完成的可用回包。换元素选回后运行 `render` 重新拼接，同一片段复用选中回包。
+- 需要重做才执行 `redo --segment V01:K01 --reason "<缺陷和时间>"`，然后 `render`。换画风同样适用。说明支持中文。先核对费用范围和可用回包，无需用满重试次数。
+
+### Screening
+
+每个告警有对应的连帧图，含峰值附近的原尺寸局部。自动筛查会把原片自带的拾取亮光、爆点和切镜也标出来，结合动作判断。稳定但内容错误的画面可能没有告警。
+
+| 类型 | 检查重点 |
+| --- | --- |
+| `flicker`、`seam-jump` | 相邻画面或拼接点出现超出原片变化的跳动、亮度突变、原色回闪 |
+| `dropout`、`spread`、`wide-change` | 替代物消失、改动范围突然扩大、背景或周边角色串色 |
+| `unchanged`、`outside-change` | 应替换时没有明显变化，或无目标时画面发生变化 |
+| `early-return`、`end-card-change` | 尾板前提前接回原片，或尾板内出现持续错误内容 |
+
+## Reference images
+
+打开原帧和转换图，检查目标结构、轮廓、数量、文字、标识、遮挡和风格。动态 HUD 的轻微模糊按正常观看判断，静态明显错字、丢失、漂移或新增内容应修正。换画风可通过 `refs --accept` 记录覆盖，出现明显偏差时用 `refs --redo`。

@@ -1,4 +1,4 @@
-"""Seedance segment retries, provenance checks and real short upload clips."""
+"""HappyWan segment retries, provenance checks and real short upload clips."""
 import shutil
 import tempfile
 import unittest
@@ -10,11 +10,11 @@ from unittest.mock import patch
 from PIL import Image
 
 from lumos_api import lumos, net
-from reskin import element_seedance as seedance, elements, pipeline
+from reskin import element_render as happywan, elements, pipeline
 from reskin.common import FFMPEG, read, run, sha, video_info, write
 
 
-class SeedanceSegmentTests(unittest.TestCase):
+class HappyWanSegmentTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -32,14 +32,15 @@ class SeedanceSegmentTests(unittest.TestCase):
         self.segment = {"range": [10, 11], "references": [str(reference)], "prompt": "Change the crate to a cooler."}
         self.inputs = {}
         self.enterContext(patch.object(lumos, "upload", side_effect=lambda p, kind: {"path": str(p)}))
-        self.submit = self.enterContext(patch.object(lumos, "submit_video_edit", side_effect=self.start))
+        self.submit = self.enterContext(patch.object(lumos, "submit_happywan_video", side_effect=self.start))
         self.wait = self.enterContext(patch.object(lumos, "wait", side_effect=self.success))
         self.download = self.enterContext(patch.object(net, "download", side_effect=self.copy_result))
 
-    def start(self, video, images, prompt, *, resolution, model):
+    def start(self, prompt, videos, *, images, resolution, mode, generate_audio):
+        [video] = videos
         self.assertTrue(images)
-        self.assertIn(seedance.CASH_GUIDANCE, prompt)
-        self.assertEqual((resolution, model), (seedance.RESOLUTION, seedance.MODEL))
+        self.assertIn(happywan.CASH_GUIDANCE, prompt)
+        self.assertEqual((resolution, mode, generate_audio), ("1080P", "edit", False))
         generation_id = f"g{len(self.inputs) + 1}"
         self.inputs[generation_id] = Path(video["path"])
         return {"generation_id": generation_id}
@@ -47,7 +48,7 @@ class SeedanceSegmentTests(unittest.TestCase):
     @staticmethod
     def success(generation_id):
         return {"status": "Succeeded", "generation_id": generation_id,
-                "generation_config": {"model": seedance.MODEL, "generation_mode": "video_edit"},
+                "generation_config": {"model": happywan.MODEL, "generation_mode": "edit"},
                 "generations": {"media_result": [{"media_url": "https://test.invalid/" + generation_id}]}}
 
     def copy_result(self, url, path):
@@ -55,11 +56,11 @@ class SeedanceSegmentTests(unittest.TestCase):
         return path
 
     def obtain(self, *segments):
-        return seedance.obtain(self.folder, self.source, {"seedance": {"segments": list(segments)}},
+        return happywan.obtain(self.folder, self.source, {"happywan": {"segments": list(segments)}},
                                self.times, self.info, budget_job=self.folder)
 
     def request(self, sequence=1):
-        return next((self.folder / "seedance").glob(f"{sequence:02}-*/request.json"))
+        return next((self.folder / "happywan").glob(f"{sequence:02}-*/request.json"))
 
     def test_completed_interval_is_reused_without_another_submission(self):
         for index in (1, 2):
@@ -67,6 +68,13 @@ class SeedanceSegmentTests(unittest.TestCase):
             self.assertEqual(self.obtain(segment)[0]["generation_id"], f"g{index}")
             self.assertEqual(self.obtain(segment)[0]["generation_id"], f"g{index}")
             self.assertEqual(self.submit.call_count, index)
+
+    def test_prior_takes_follow_source_bytes_even_when_a_variant_slot_is_reused(self):
+        [result] = self.obtain(self.segment)
+        span = self.segment["range"]
+        self.assertEqual(list(happywan.candidates(self.folder, span, self.source["sha256"])),
+                         [result["generation_id"]])
+        self.assertEqual(happywan.candidates(self.folder, span, "different-source"), {})
 
     def test_reference_upload_failure_never_reserves_a_paid_attempt(self):
         with patch.object(lumos, "upload", side_effect=OSError("upload interrupted")):
@@ -76,6 +84,7 @@ class SeedanceSegmentTests(unittest.TestCase):
         self.submit.assert_not_called()
         self.assertEqual(self.obtain(self.segment)[0]["generation_id"], "g1")
 
+    @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_range_cap_counts_changed_prompts_references_ambiguous_posts_and_shifted_cuts(self):
         first = {**self.segment, "range": [3, 15]}
         self.obtain(first)
@@ -97,19 +106,20 @@ class SeedanceSegmentTests(unittest.TestCase):
         self.obtain({**first, "range": [15, 24]})
         self.assertEqual(self.submit.call_count, 4)
 
-    def test_three_service_failures_are_the_maximum_including_the_initial_submission(self):
+    def test_eleven_service_failures_are_the_maximum_including_the_initial_submission(self):
         def fail(gid):
             raise lumos.GenerationFailed({"generation_id": gid, "status": "Failed"})
 
         self.wait.side_effect = fail
-        for _ in range(3):
+        for _ in range(11):
             with self.assertRaises(lumos.GenerationFailed):
                 self.obtain(self.segment)
-        with self.assertRaisesRegex(ValueError, "3-submission"):
+        with self.assertRaisesRegex(ValueError, "11-submission"):
             self.obtain(self.segment)
-        self.assertEqual(self.submit.call_count, 3)
-        self.assertEqual(read(self.request())["failed_generation_ids"], ["g1", "g2"])
+        self.assertEqual(self.submit.call_count, 11)
+        self.assertEqual(read(self.request())["failed_generation_ids"], [f"g{i}" for i in range(1,11)])
 
+    @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_reservations_serialize_and_follow_a_variant_through_plan_reordering(self):
         order = {"variants": [{"id": "V01", "name": "wood"}, {"id": "V02", "name": "ice"}]}
         write(self.folder / "job.json", order)
@@ -117,7 +127,7 @@ class SeedanceSegmentTests(unittest.TestCase):
         def reserve(i):
             barrier.wait()
             try:
-                seedance.reserve_submission(self.folder, str(i), "source", "V01", [0, 30])
+                happywan.reserve_submission(self.folder, str(i), "source", "V01", [0, 30])
             except ValueError as error:
                 self.assertIn("3-submission", str(error))
                 return False
@@ -128,24 +138,26 @@ class SeedanceSegmentTests(unittest.TestCase):
         order["variants"] = [{"id": "V01", "name": "ice"}, {"id": "V02", "name": "WOOD"}]
         write(self.folder / "job.json", order)
         with self.assertRaisesRegex(ValueError, "3-submission"):
-            seedance.reserve_submission(self.folder, "reordered", "source", "V02", [1, 30])
-        seedance.reserve_submission(self.folder, "other-output", "source", "V01", [0, 30])
-        seedance.reserve_submission(self.folder, "other-source", "other-source", "V02", [0, 30])
-        seedance.reserve_submission(self.folder, "next", "source", "V02", [30, 60])
+            happywan.reserve_submission(self.folder, "reordered", "source", "V02", [1, 30])
+        happywan.reserve_submission(self.folder, "other-output", "source", "V01", [0, 30])
+        happywan.reserve_submission(self.folder, "other-source", "other-source", "V02", [0, 30])
+        happywan.reserve_submission(self.folder, "next", "source", "V02", [30, 60])
 
+    @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_missing_ledger_is_rebuilt_from_receipts(self):
         receipt = {"key": "old-key", "source_sha256": "source", "range": [0, 30],
                    "generation_id": "rejected-2", "failed_generation_ids": ["rejected-1"]}
-        write(self.folder / "elements" / "V01" / "seedance" / "old" / "request.json", receipt)
-        seedance.reserve_submission(self.folder, "third", "source", "V01", [0, 29])
+        write(self.folder / "elements" / "V01" / "happywan" / "old" / "request.json", receipt)
+        happywan.reserve_submission(self.folder, "third", "source", "V01", [0, 29])
         with self.assertRaisesRegex(ValueError, "3-submission"):
-            seedance.reserve_submission(self.folder, "fourth", "source", "V01", [0, 29])
-        seedance.reserve_submission(self.folder, "adjacent", "source", "V01", [30, 60])
+            happywan.reserve_submission(self.folder, "fourth", "source", "V01", [0, 29])
+        happywan.reserve_submission(self.folder, "adjacent", "source", "V01", [30, 60])
         self.assertEqual(len(read(self.folder / "elements" / "submissions.json")), 4)
 
+    @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_merging_adjacent_segments_counts_coverage_per_frame(self):
         def reserve(key, span):
-            seedance.reserve_submission(self.folder, key, "source", "V01", span)
+            happywan.reserve_submission(self.folder, key, "source", "V01", span)
         for i in range(2):
             reserve(f"left-{i}", [0, 30])
             reserve(f"right-{i}", [30, 60])
@@ -161,15 +173,15 @@ class SeedanceSegmentTests(unittest.TestCase):
                      "trim=start_frame=10:end_frame=11,setpts=PTS-STARTPTS,fps=24", "-c:v", "libx264"], path)
         with self.assertRaisesRegex(ValueError, "no video stream"):
             video_info(path)
-        clip = seedance.original_clip(path.parent, self.source, [10, 11], 96)
+        clip = happywan.original_clip(path.parent, self.source, [10, 11], 48)
         info = video_info(clip)
-        self.assertEqual((info["fps"], info["frames"], info["duration"]), (24, 96, 4))
+        self.assertEqual((info["fps"], info["frames"], info["duration"]), (24, 48, 2))
         pixels = run([FFMPEG, "-v", "error", "-i", clip, "-vf", "scale=1:1", "-map", "0:v:0", "-pix_fmt", "rgb24",
                       "-f", "rawvideo", "-"], binary=True)
-        self.assertEqual(len(pixels), 96 * 3)
+        self.assertEqual(len(pixels), 48 * 3)
         self.assertGreater(min(pixels), 235)
-        with patch.object(seedance, "run", side_effect=AssertionError("valid clip was encoded again")):
-            self.assertEqual(seedance.original_clip(path.parent, self.source, [10, 11], 96), clip)
+        with patch.object(happywan, "run", side_effect=AssertionError("valid clip was encoded again")):
+            self.assertEqual(happywan.original_clip(path.parent, self.source, [10, 11], 48), clip)
 
     def test_interruptions_retry_the_same_id_and_repair_download_without_resubmission(self):
         self.wait.side_effect = TimeoutError("still rendering")
@@ -201,7 +213,7 @@ class SeedanceSegmentTests(unittest.TestCase):
         image = Path(self.segment["references"][0])
         before = sha(image)
         with patch.object(lumos, "upload", side_effect=lambda p, kind: Image.open(p).size):
-            size, evidence = seedance.upload_reference(image, self.folder, 1)
+            size, evidence = happywan.upload_reference(image, self.folder, 1)
         self.assertEqual(size, (300, 300))
         self.assertEqual(before, sha(image))
         self.assertEqual(evidence["sha256"], before)
@@ -210,7 +222,7 @@ class SeedanceSegmentTests(unittest.TestCase):
     def test_incorrect_success_or_foreign_failure_is_never_downloaded_or_marked_as_our_failure(self):
         valid = self.success("g1")
         config = valid["generation_config"]
-        with patch.object(lumos, "submit_video_edit", return_value={"generation_id": ""}):
+        with patch.object(lumos, "submit_happywan_video", return_value={"generation_id": ""}):
             with self.assertRaisesRegex(ValueError, "generation_id"):
                 self.obtain(self.segment)
         self.wait.assert_not_called()
@@ -219,8 +231,8 @@ class SeedanceSegmentTests(unittest.TestCase):
                 ("generation_id", {key: value for key, value in valid.items() if key != "generation_id"}),
                 ("model", {**valid, "generation_config": {**config, "model": "different-model"}}),
                 ("generation_mode", {**valid, "generation_config": {**config, "generation_mode": "text_to_video"}}),
-                ("model", {**valid, "generation_config": {"generation_mode": "video_edit"}}),
-                ("generation_mode", {**valid, "generation_config": {"model": seedance.MODEL}})):
+                ("model", {**valid, "generation_config": {"generation_mode": "edit"}}),
+                ("generation_mode", {**valid, "generation_config": {"model": happywan.MODEL}})):
             with self.subTest(field=field, response=response):
                 self.wait.side_effect = None
                 self.wait.return_value = response
@@ -249,7 +261,7 @@ class SeedanceSegmentTests(unittest.TestCase):
         self.assertEqual([r["generation_id"] for r in (first, second, original)], ["g2", "g3", "g1"])
         self.assertEqual(read(original_path), original)
         self.assertEqual(self.submit.call_count, 3)
-        self.assertEqual(len(list((self.folder / "seedance").glob("*/request.json"))), 3)
+        self.assertEqual(len(list((self.folder / "happywan").glob("*/request.json"))), 3)
         self.wait.reset_mock()
         self.assertEqual(self.obtain(middle, self.segment), [second, original])
         self.wait.assert_not_called()

@@ -5,8 +5,6 @@ import argparse
 import json
 import sys
 
-from lumos_api import credentials, net
-
 from reskin import runtime
 
 RULE_FAILURE = 2
@@ -17,7 +15,7 @@ def show(lines) -> None:
 
 
 def cmd_auth(args) -> int:
-    from lumos_api import lumos
+    from lumos_api import credentials, lumos
     if args.forget_login:
         credentials.forget_lumos_login()
     lines = [f"credentials: {credentials.path()}"]
@@ -70,9 +68,6 @@ def main() -> None:
     args = parser.parse_args()
     try:
         code = args.handler(args)
-    except credentials.MissingCredential as error:
-        print(f"credential error: {error}", file=sys.stderr, flush=True)
-        code = RULE_FAILURE
     except runtime.RuntimeFailure as error:
         print(f"runtime error: {error}", file=sys.stderr, flush=True)
         code = 3
@@ -82,7 +77,7 @@ def main() -> None:
     except (OSError, ImportError) as error:
         print(f"runtime error: {error}; install requirements.txt into the system Python and retry", file=sys.stderr, flush=True)
         code = 3
-    except (RuntimeError, net.HttpError) as error:
+    except RuntimeError as error:
         print(f"service error: {error}", file=sys.stderr, flush=True)
         code = 3
     raise SystemExit(code)

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>成片复核 · $source</title>
+<style>
+:root{color-scheme:dark;--line:#323941;--accent:#91ead3;--hint:#a7b3c3}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px clamp(12px,3vw,48px) 48px;max-width:1680px;background:#111519;color:#ecf0f5;font:15px/1.6 "Microsoft YaHei",sans-serif}
+header,.bar,li{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:21px;overflow-wrap:anywhere}
+header span,small,p{color:var(--hint)}
+header span{margin-left:auto}
+main{display:grid;grid-template-columns:minmax(0,1fr) 288px;gap:18px;margin:18px 0}
+.players,.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+figure{margin:0;min-width:0}
+figcaption{margin-bottom:6px;color:var(--accent)}
+video{display:block;width:100%;background:#050607;object-fit:contain;height:clamp(260px,54vh,740px);border-radius:8px}
+aside,details{border:1px solid var(--line);border-radius:10px;padding:12px 16px;background:#191f25}
+aside{display:flex;flex-direction:column;min-height:220px;max-height:70vh}
+aside p{overflow:auto;font-size:14px;margin:8px 0}
+.bar{margin:12px 0}
+button{cursor:pointer;border:1px solid #485460;border-radius:6px;background:#232b34;padding:6px 12px;font:inherit}
+button:hover,button:focus-visible{color:var(--accent);border-color:var(--accent)}
+output,code,[data-frame]{font:14px/1.6 Consolas,monospace}
+output{color:var(--accent)}
+code{overflow-wrap:anywhere;user-select:all}
+a{color:inherit;text-decoration:none}
+a:hover{color:var(--accent)}
+ul{margin:10px 0 0;padding:0;overflow:auto}
+li{padding:8px 0;border-top:1px solid var(--line);font-size:13px;gap:8px}
+[data-frame]{padding:3px 7px;color:#ffce80}
+details{margin-top:10px}
+summary{cursor:pointer}
+.tiles{margin-top:14px}
+.tiles a:only-child{grid-column:1/-1}
+img{width:100%;display:block}
+@media(max-width:900px){main,.tiles{grid-template-columns:1fr}aside{max-height:320px}header span{margin:0}video{height:42vh}}
+</style>
+<header><h1>成片复核　$source</h1><span>$fps fps　/　$frames 帧</span></header>
+<main>
+<section>
+<div class="players">
+<figure><figcaption>原片 · 静音对照</figcaption><video id="original" src="source-24fps.mp4" muted playsinline preload="auto"></video></figure>
+<figure><figcaption>候选成片 · 原声</figcaption><video id="candidate" src="candidate.mp4" controls playsinline preload="auto"></video></figure>
+</div>
+<div class="bar">
+<button id="back" title="键盘左箭头">← 上一帧</button><button id="forward" title="键盘右箭头">下一帧 →</button>
+<output id="clock">#0</output>
+</div>
+<small>用右侧播放器控制两路视频。点帧号定位，点告警名称查看连帧图。原速检查动作、声音和切点后再发布。</small>
+</section>
+<aside><b>重点动作与对象</b><p>$actions</p><b>复核位置</b><ul>$events</ul></aside>
+</main>
+<div class="bar"><small>验收 ID</small><code>$review_id</code></div>
+$panels
+<script>
+const ref = document.getElementById("original"), video = document.getElementById("candidate")
+const fps = $fps, last = $frames - 1, clock = document.getElementById("clock")
+function frame() { return Math.min(last, Math.floor(video.currentTime * fps + 0.0001)) }
+function sync(force) {
+  if (ref.readyState && (force || Math.abs(ref.currentTime - video.currentTime) > 0.07)) ref.currentTime = video.currentTime
+  clock.textContent = "#" + frame() + "   /   " + video.currentTime.toFixed(3) + " s"
+}
+function seek(n) {
+  video.pause()
+  video.currentTime = (Math.max(0, Math.min(last, n)) + 0.25) / fps
+  sync(true)
+}
+video.onplaying = () => { sync(true); ref.play().catch(() => sync(true)) }
+video.onpause = video.onwaiting = () => { ref.pause(); sync(true) }
+video.onseeked = ref.onloadedmetadata = () => sync(true)
+video.onratechange = () => { ref.playbackRate = video.playbackRate }
+video.ontimeupdate = () => sync(false)
+document.getElementById("back").onclick = () => seek(frame() - 1)
+document.getElementById("forward").onclick = () => seek(frame() + 1)
+document.querySelectorAll("[data-frame]").forEach(b => b.onclick = () => seek(Number(b.dataset.frame)))
+document.addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault()
+    seek(frame() + (e.key === "ArrowRight" ? 1 : -1))
+  }
+})
+</script>
+</html>

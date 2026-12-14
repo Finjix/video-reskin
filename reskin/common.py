@@ -15,6 +15,7 @@ from reskin import runtime
 FFMPEG = runtime.Executable("ffmpeg")
 FFPROBE = runtime.Executable("ffprobe")
 FPS = 24
+VIDEO_MIN_SECONDS = 2
 DELIVERY_FPS_FILTER = f"fps={FPS}:eof_action=pass"
 DELIVERY_CODEC = (
     "-fps_mode:v", "passthrough",
@@ -22,7 +23,6 @@ DELIVERY_CODEC = (
     "-c:a", "aac", "-profile:a", "aac_low", "-ar", "44100", "-ac", "2", "-b:a", "192k",
     "-movflags", "+faststart",
 )
-DELIVERY_ARGS = ("-vf", DELIVERY_FPS_FILTER, *DELIVERY_CODEC)
 _DIGESTS: dict[tuple, str] = {}
 
 
@@ -86,6 +86,14 @@ def probe(path: Path) -> dict:
     return json.loads(run([FFPROBE, "-v", "error", "-show_streams", "-show_format", "-of", "json", path]))
 
 
+def color_args(streams):
+    """Carry the source's declared colour space through transcoding."""
+    video = next(s for s in streams["streams"] if s["codec_type"] == "video")
+    return [arg for field, flag in (("color_range", "-color_range"), ("color_space", "-colorspace"),
+                                    ("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc"))
+            if video.get(field) and video[field] != "unknown" for arg in (flag, video[field])]
+
+
 def packet_times(path):
     """Presentation-order timestamps including irregular spacing and independent of B-frame coding order."""
     data = json.loads(run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -97,9 +105,9 @@ def packet_times(path):
     return [float((t - pts[0]) * base) for t in pts]
 
 
-def video_info(path: Path) -> dict:
+def video_info(path: Path, data=None) -> dict:
     """Width, height, frame rate, duration and audio presence of a media file."""
-    data = probe(path)
+    data = data or probe(path)
     video = next((s for s in data["streams"] if s.get("codec_type") == "video"), None)
     if video is None:
         raise ValueError(f"no video stream: {path}")
@@ -117,6 +125,7 @@ def video_info(path: Path) -> dict:
     return {"width": width, "height": height, "fps": num / den, "fps_fraction": f"{num}/{den}",
             "duration": duration, "frames": int(video.get("nb_frames") or round(duration * num / den)),
             "audio": any(s.get("codec_type") == "audio" for s in data["streams"]),
+            "audio_tracks": sum(s.get("codec_type") == "audio" for s in data["streams"]),
             "codec": video.get("codec_name"), "size": int(data["format"].get("size") or 0)}
 
 

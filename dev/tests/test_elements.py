@@ -1,7 +1,6 @@
-"""Native-clock editing, review and publication with real media and a simulated Seedance service."""
+"""Native-clock editing, review and publication with real media and a simulated HappyWan service."""
 import shutil
 import json
-import re
 import sys
 import tempfile
 import unittest
@@ -14,7 +13,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from lumos_api import lumos, net
-from reskin import codex_image, element_seedance, elements, job, pipeline
+from reskin import codex_image, element_render, elements, job, pipeline
 from reskin.common import FFMPEG, probe, read, run, sha, video_info, write
 
 
@@ -35,13 +34,13 @@ class ElementTests(unittest.TestCase):
         self.folder, self.state = job.init(self.order, self.root / "run" / "temp")
         self.requests = {}
         self.enterContext(patch.object(lumos, "upload", side_effect=self.upload))
-        self.submit = self.enterContext(patch.object(lumos, "submit_video_edit", side_effect=self.submit_generation))
+        self.submit = self.enterContext(patch.object(lumos, "submit_happywan_video", side_effect=self.submit_generation))
         self.enterContext(patch.object(lumos, "wait", side_effect=self.wait_generation))
         self.enterContext(patch.object(net, "download", side_effect=self.download_generation))
 
     def variant(self, name, replacement, ranges, prompt):
         return {"name": name, "element": "crate", "replacement": replacement, "ranges": ranges,
-                "seedance": {"segments": [self.segment(span, prompt) for span in ranges]}}
+                "happywan": {"segments": [self.segment(span, prompt) for span in ranges]}}
 
     def segment(self, span, prompt):
         return {"range": span, "references": [str(self.reference)], "prompt": prompt}
@@ -51,7 +50,9 @@ class ElementTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         return {"media_id": str(path), "media_path": str(path), "media_url": path.as_uri(), "reference_type": "BASE"}
 
-    def submit_generation(self, video, images, prompt, **kwargs):
+    def submit_generation(self, prompt, videos, *, images, **kwargs):
+        [video] = videos
+        self.assertEqual(kwargs, {"mode": "edit", "resolution": "1080P", "generate_audio": False})
         self.assertTrue(images)
         generation_id = f"generation-{len(self.requests) + 1}"
         self.requests[generation_id] = (video["media_path"], prompt)
@@ -59,7 +60,7 @@ class ElementTests(unittest.TestCase):
 
     def wait_generation(self, generation_id, **kwargs):
         return {"generation_id": generation_id, "status": "Succeeded",
-                "generation_config": {"model": lumos.VIDEO_MODEL, "generation_mode": "video_edit"},
+                "generation_config": {"model": lumos.HAPPYWAN_MODEL, "generation_mode": "edit"},
                 "generations": {"media_result": [{"media_url": "https://test.invalid/" + generation_id}]}}
 
     def download_generation(self, url, destination, **kwargs):
@@ -73,13 +74,8 @@ class ElementTests(unittest.TestCase):
             # A steady replacement with one bright picture in the middle of the generated clip.
             filters = ("drawbox=x=0:y=0:w=iw:h=ih:c=red:t=fill,"
                        "drawbox=x=0:y=0:w=iw:h=ih:c=white:t=fill:enable='eq(n,12)'")
-        elif "BOTH_OBJECTS" in prompt or "LEFT_ONLY" in prompt:
+        elif "LEFT_ONLY" in prompt:
             filters = "drawbox=x=0:y=0:w=iw/2:h=ih:c=red:t=fill"
-            if "BOTH_OBJECTS" in prompt:
-                interval = re.search(r"([\d.]+)s to ([\d.]+)s: BOTH_OBJECTS", prompt)
-                # The renderer samples the 24 fps model picture nearest each native source frame.
-                enabled = f":enable='gte(t,{float(interval[1]) - 0.5 / 24})*lt(t,{interval[2]})'" if interval else ""
-                filters += ",drawbox=x=iw/2:y=0:w=iw/2:h=ih:c=blue:t=fill" + enabled
         else:
             color = "blue" if "BLUE_CASE" in prompt else "red"
             filters = f"drawbox=x=0:y=0:w=iw:h=ih:c={color}:t=fill"
@@ -140,11 +136,9 @@ class ElementTests(unittest.TestCase):
                 receipt = self.action("render", index)
                 self.assertEqual([g["range"] for g in receipt["generations"]], [[0, 30]])
                 for generation in receipt["generations"]:
-                    self.assertEqual(generation["model"], lumos.VIDEO_MODEL)
+                    self.assertEqual(generation["model"], lumos.HAPPYWAN_MODEL)
                     self.assertIn(generation["generation_id"], self.requests)
                     self.assertEqual(len(generation["raw_sha256"]), 64)
-                with self.assertRaisesRegex(ValueError, "approve"):
-                    self.action("assemble", index)
                 with self.assertRaisesRegex(ValueError, "check"):
                     self.action("approve", index)
                 self.assertEqual(self.action("check", index, at=0.2)["frames"], [6])
@@ -223,28 +217,19 @@ class ElementTests(unittest.TestCase):
         white = [self.pixel(pixels, 64, 48, n, 20, 10)[0] > 200 for n in range(24)]
         self.assertEqual(white, [False] + [True] * 12 + [False] * 11)
 
-    def test_protect_cash_and_mix_frozen_and_non_frozen_designs(self):
-        first, second = [dict(v) for v in self.order["variants"]]
-        for target in ("角色背负的绿钞票", "车旁的纸币", "bundles of banknotes"):
-            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "banknotes"):
-                self.plan([{**first, "element": target}])
-        self.plan([{**first, "element": "钞票旁边的车斗", "replacement": "覆冰的六棱冻木"},
-                   {**second, "element": "cash register", "replacement": "engraved brass till"}])
-        first["replacement"] = "有透明冰壳的冻木"
-        second["replacement"] = "frozen beef slabs"
-        self.plan([first])
-        with self.assertRaisesRegex(ValueError, "non-frozen"):
-            self.plan([first, second])
-        # A stored plan written before cash became protected must also stop before it can submit or publish.
-        self.state["variants"][0]["element"] = "green paper money"
-        for command in ("render", "approve", "assemble"):
-            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "banknotes"):
-                self.action(command)
-        self.submit.assert_not_called()
+    def test_creative_directions_are_not_rejected_by_keyword(self):
+        first, second = self.order["variants"]
+        self.plan([{**first, "element": "钞票旁边的车斗", "replacement": "机械风冰冻货箱"},
+                   {**second, "element": "主角背上的货物", "replacement": "覆冰的机器人模型"}])
+        self.assertEqual(len(self.state["variants"]), 2)
+        self.assertEqual(self.action("render")["generations"][0]["generation_id"], "generation-1")
+        prompt = self.requests["generation-1"][1]
+        self.assertIn(element_render.CASH_GUIDANCE, prompt)
+        self.assertIn(element_render.PROTAGONIST_GUIDANCE, prompt)
 
     def test_codex_reference_generation_and_reuse(self):
         variant = self.order["variants"][0]
-        stage = variant["seedance"]["segments"][0]
+        stage = variant["happywan"]["segments"][0]
         del stage["references"]
         stage.update(reference_frame=4, reference_prompt="Show the blue case.")
         self.plan([variant])
@@ -261,16 +246,29 @@ class ElementTests(unittest.TestCase):
             self.assertEqual(read(Path(refs[0]).parent / "request.json")["model"], pipeline.IMAGE_MODEL)
         self.submit.assert_not_called()
 
-    def test_reference_prompt_names_only_the_targets_in_its_stage(self):
+    def test_reject_second_target_before_two_stages_are_merged(self):
+        variant = {"name": "fish", "element": "鱼", "replacement": "龙虾", "ranges": [[2, 18]],
+                   "happywan": {"stages": [{"range": [2, 8], "prompt": "捞起"},
+                                          {"range": [8, 18], "prompt": "入列",
+                                           "target": {"element": "顾客", "replacement": "白熊"}}]}}
+        with self.assertRaisesRegex(ValueError, "exactly one element"):
+            self.plan([variant])
+        self.submit.assert_not_called()
+
+    def test_separate_intervals_cannot_change_targets_and_references_keep_one_design(self):
         variant = {"name": "two", "targets": [
             {"element": "crate", "replacement": "blue case", "ranges": [[2, 8]]},
             {"element": "cart", "replacement": "steel tray", "ranges": [[12, 20]]}],
-            "seedance": {"stages": [{"range": [2, 8], "prompt": "case"}, {"range": [12, 20], "prompt": "tray"}]}}
+            "happywan": {"stages": [{"range": [2, 8], "prompt": "case"}, {"range": [12, 20], "prompt": "tray"}]}}
+        with self.assertRaisesRegex(ValueError, "exactly one element"):
+            self.plan([variant])
+        self.submit.assert_not_called()
+        variant["targets"] = [{"element": "crate", "replacement": "blue case", "ranges": [[2, 8], [12, 20]]}]
+        variant["happywan"]["stages"][1]["prompt"] = "case in transit"
         self.plan([variant])
-        prompts = [task["prompt"] for task in self.state["variants"][0]["seedance"]["image_tasks"].values()]
+        prompts = [task["prompt"] for task in self.state["variants"][0]["happywan"]["image_tasks"].values()]
         self.assertEqual(len(prompts), 2)
-        self.assertTrue(any("blue case" in p and "steel tray" not in p for p in prompts))
-        self.assertTrue(any("steel tray" in p and "blue case" not in p for p in prompts))
+        self.assertTrue(all("blue case" in p and "steel tray" not in p and "queuing" in p for p in prompts))
 
     def test_several_variants_submit_before_any_waits(self):
         events = []
@@ -285,6 +283,53 @@ class ElementTests(unittest.TestCase):
         self.assertEqual(self.submit.call_count, 2)
         self.assertTrue(all(self.action("status", i)["rendered"] for i in range(2)))
 
+    def test_uncertain_batch_post_is_not_retried_during_collection(self):
+        def start(*args, **kwargs):
+            if "BLUE_CASE" in args[0]:
+                raise TimeoutError("no acknowledgement")
+            return self.submit_generation(*args, **kwargs)
+
+        self.submit.side_effect = start
+        args = Namespace(command="render", only=None, segment=None, input=None, accept=None, covers=[],
+                         reason=None, redo=False, generation_id=None, at=None)
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(ValueError, "V01: no acknowledgement"):
+            elements.dispatch(args, self.folder, self.state)
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertFalse(self.action("status", 0)["rendered"])
+        self.assertTrue(self.action("status", 1)["rendered"])
+        self.assertEqual(len(list((self.folder / "elements/clips").glob("*/original.mp4"))), 1)
+
+    def test_submit_and_collect_then_publish_compact_review_without_separate_approval(self):
+        with patch.object(lumos, "wait", side_effect=AssertionError("polled in submit-only")):
+            first = self.action("render", submit_only=True)
+            self.assertEqual(first["submitted"], ["generation-1"])
+            self.assertEqual(self.action("render", submit_only=True), first)
+        self.action("render")
+        self.assertEqual(self.submit.call_count, 1)
+        self.assertEqual(self.action("status")["next"], "assemble")
+        report = self.action("assemble")
+        self.assertTrue(self.action("status")["checked"])
+        self.assertEqual(self.action("status")["next"], "publish")
+        def publish(token, reason):
+            return json.loads(run([sys.executable, "-B", "-m", "reskin", "publish", "--job-dir", self.folder,
+                                   "--only", "V01", "--reviewed", token, "--reason", reason]))["result"]
+        with self.assertRaisesRegex(RuntimeError, "different candidate"):
+            publish("old", "测试")
+        with self.assertRaisesRegex(RuntimeError, "explanation"):
+            publish(report["review_id"], " ")
+        reason = "测试色块与提示位置一致，切换符合预期。"
+        output = Path(publish(report["review_id"], reason))
+        self.assertEqual(sha(output), report["sha256"])
+        self.assertEqual(self.action("status")["next"], "done")
+        receipt = read(self.folder / "elements/V01/delivery.json")
+        self.assertEqual(receipt["review"]["summary"], reason)
+        self.assertEqual(set(receipt["review"]["flag_ids"]),
+                         set(report["segment_flags"]) | {f["id"] for f in report["final_flags"]})
+        Path(report["candidate"]).write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "candidate changed"):
+            publish(report["review_id"], reason)
+        self.assertEqual(sha(output), receipt["sha256"])
+
     def test_many_action_notes_use_the_same_semantic_cuts_as_style_edits(self):
         times = [i / 30 for i in range(2101)]
         survey = {"non_game": [{"start": 7, "end": 9}], "end_card_start": 65,
@@ -292,7 +337,7 @@ class ElementTests(unittest.TestCase):
         spans = [[0, 210], [270, 1950]]
         stages = [self.segment([a, min(a + 17, end)], f"stage at {a}") for start, end in spans
                   for a in range(start, end, 17)]
-        planned = element_seedance.plan({"stages": stages}, spans, "V01", times, survey)["segments"]
+        planned = element_render.plan({"stages": stages}, spans, "V01", times, survey)["segments"]
         expected = pipeline.build_plan({"frames": 70 * 24}, survey)["segments"]
         self.assertEqual([row["range"] for row in planned],
                          [[round(x * 30 / 24) for x in s["frames"]] for s in expected])
@@ -349,6 +394,7 @@ class ElementTests(unittest.TestCase):
         self.assertEqual(before, self.action("render"))
         self.assertEqual(num_calls, self.submit.call_count)
         page = self.action("check")
+        self.assertTrue(page["approved"])
         self.assertEqual(page["target_selection"], selection)
         self.assertEqual(page["frames"][:4], [12, 1, 16, 18])
         self.assertIn(24, page["frames"])
@@ -367,18 +413,24 @@ class ElementTests(unittest.TestCase):
         self.assertTrue(self.action("check")["approved"])
         self.assertEqual(video_info(clip)["frames"], 6)
 
-    def test_multiple_targets_in_one_seedance_delivery_with_overlaps_and_gaps(self):
+    def test_overlap_rejected_but_same_target_with_gaps_can_be_delivered(self):
         variant = {"name": "two-targets", "ranges": [[3, 11]],
                    "targets": [{"element": "left object", "replacement": "red case", "ranges": [[3, 11], [14, 18]],
                                 "target_selection": {"frames": {"clear": 4}}},
                                {"element": "right object", "replacement": "blue pot",
                                 "target_selection": {"frames": {"clear": 9}}}],
-                   "seedance": {"segments": [self.segment([3, 11], "BOTH_OBJECTS"), self.segment([14, 18], "LEFT_ONLY")]},
+                   "happywan": {"segments": [self.segment([3, 11], "BOTH_OBJECTS"), self.segment([14, 18], "LEFT_ONLY")]},
                    "motion_review": {"交叠与退场": [2, 12], "第二次出现": [13, 19]}}
+        with self.assertRaisesRegex(ValueError, "exactly one element"):
+            self.plan([variant])
+        self.submit.assert_not_called()
+        variant["targets"].pop()
+        variant["targets"][0]["target_selection"]["frames"]["clear"] = [4, 9]
+        variant["happywan"]["segments"][0]["prompt"] = "LEFT_ONLY"
         self.plan([variant])
         spec = self.state["variants"][0]
         self.assertEqual(spec["ranges"], [[3, 11], [14, 18]])
-        self.assertEqual(spec["targets"][1]["ranges"], [[3, 11]])
+        self.assertEqual(len(spec["targets"]), 1)
         receipt = self.action("render")
         self.assertEqual(len(receipt["generations"]), 1)
         report = self.action("check")
@@ -393,7 +445,7 @@ class ElementTests(unittest.TestCase):
         rgb = self.pixels(receipt["video"])
         for n in range(30):
             self.assertEqual(self.pixel(rgb, 64, 48, n, 8, 24)[0] > 128, 3 <= n < 11 or 14 <= n < 18)
-            self.assertEqual(self.pixel(rgb, 64, 48, n, 53, 24)[2] > 128, 3 <= n < 11)
+            self.assertLess(self.pixel(rgb, 64, 48, n, 53, 24)[2], 30)
         for clip in report["motion_clips"].values():
             first, end = clip["frames"]
             media = Path(clip["video"])
@@ -403,12 +455,12 @@ class ElementTests(unittest.TestCase):
             for i, n in enumerate(range(first, end)):
                 self.assertLess(max(self.pixel(actual, 128, 72, i, 8, 48)), 30)
                 self.assertEqual(self.pixel(actual, 128, 72, i, 72, 48)[0] > 128, 3 <= n < 11 or 14 <= n < 18)
-                self.assertEqual(self.pixel(actual, 128, 72, i, 117, 48)[2] > 128, 3 <= n < 11)
+                self.assertLess(self.pixel(actual, 128, 72, i, 117, 48)[2], 30)
 
-    def test_distinct_replacements_across_variants_including_grouped_targets(self):
+    def test_distinct_replacements_across_variants_including_singleton_targets(self):
         first, second = self.order["variants"]
-        first["targets"] = [{"element": "box", "replacement": "新形状", "replacement_key": "Ｃool Box"},
-                            {"element": "cart", "replacement": "Steel Tray"}]
+        first["targets"] = [{"element": first.pop("element"), "replacement": "Steel Tray", "replacement_key": "Ｃool Box"}]
+        first.pop("replacement")
         for name, key in (("别的描述", "coolbox"), ("steel   ＴＲＡＹ", None), ("CoolBox", None)):
             with self.subTest(name=name):
                 second["replacement"] = name
@@ -416,8 +468,8 @@ class ElementTests(unittest.TestCase):
                     second["replacement_key"] = key
                 else:
                     second.pop("replacement_key", None)
-                with self.assertRaisesRegex(ValueError, "repeats V01"):
-                    self.plan(self.order["variants"])
+                notes = json.loads(self.plan(self.order["variants"]))["notes"]
+                self.assertIn("V01", notes[0])
         second["replacement"] = "distinct basket"
         self.plan(self.order["variants"])
         self.assertEqual(len(self.state["variants"]), 2)
@@ -430,10 +482,9 @@ class ElementTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "motion_review"):
                     self.plan(self.order["variants"])
         variant["motion_review"] = {"past end": [24, 31]}
-        self.plan(self.order["variants"])
-        self.action("render")
         with self.assertRaisesRegex(ValueError, "exceeds source"):
-            self.action("check")
+            self.plan(self.order["variants"])
+        self.submit.assert_not_called()
 
     def test_source_first_survey_native_clock_and_full_vfr_motion_hold(self):
         pipeline.ff(["-f", "lavfi", "-i", "testsrc2=s=64x48:r=30:d=1", "-f", "lavfi", "-i",
@@ -494,18 +545,27 @@ class ElementTests(unittest.TestCase):
         self.assertIn(flash["id"], report["open_flags"])
         with self.assertRaisesRegex(ValueError, "screening flagged V01:K01"):
             self.action("approve")
-        with self.assertRaisesRegex(ValueError, "English"):
-            self.action("approve", segment="V01:K01", reason="闪烁可以接受")
-        with self.assertRaisesRegex(ValueError, "--reason applies to one segment"):
-            self.action("approve", reason="Accepted.")
-        self.assertTrue(self.action("approve", segment="V01:K01", reason="The flash is the game's pickup glow.")
-                        ["approved"])
+        self.assertTrue(self.action("approve", reason="拾取亮光与原片一致。")["approved"])
         self.assertTrue(read(self.folder / "elements/V01/approvals.json")["K01"]["flags"])
         self.assertTrue(Path(self.deliver()).is_file())
 
     def test_screening_flags_a_replacement_that_never_appears(self):
         report = self.screened("UNCHANGED")
         self.assertIn("unchanged", {flag["kind"] for flag in report["segments"][0]["flags"]})
+
+    def test_assembly_recovers_older_incomplete_strips_without_resubmitting(self):
+        report = self.screened("FLASH")
+        [row] = report["segments"]
+        self.assertTrue(row["flags"])
+        for image in row["strips"]:
+            Path(image).unlink()
+        row["strips"] = []
+        write(self.folder / "elements/V01/check.json", report)
+        staged = self.action("assemble")
+        self.assertTrue(staged["segment_flags"])
+        for flag in staged["segment_flags"].values():
+            self.assertTrue(Path(flag["strip"]).is_file())
+        self.assertEqual(self.submit.call_count, 1)
 
     def test_cli_repair_requires_review_of_exact_bytes_and_every_flag(self):
         self.screened("FLASH")
@@ -590,10 +650,11 @@ class ElementTests(unittest.TestCase):
         self.assertTrue(all(Path(p).is_file() for p in report["boundary_sheets"]))
         self.assertIn([22, 24], [f["frames"] for f in report["final_flags"] if f["kind"] == "early-return"])
 
+    @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_redo_then_select_best_of_three_generations(self):
         self.screened("BLUE_CASE")
-        with self.assertRaisesRegex(ValueError, "English"):
-            self.action("redo", segment="V01:K01", reason="重做")
+        with self.assertRaisesRegex(ValueError, "explanation"):
+            self.action("redo", segment="V01:K01", reason="  ")
         for attempt in (2, 3):
             result = self.action("redo", segment="V01:K01", reason=f"Attempt {attempt - 1} drifts at 0.4 s.")
             self.assertEqual(result["rejected"], f"generation-{attempt - 1}")
@@ -602,7 +663,7 @@ class ElementTests(unittest.TestCase):
             self.assertEqual(self.action("render")["generations"][0]["generation_id"], f"generation-{attempt}")
         status = self.action("status")
         self.assertEqual(status["segments"][0]["retries"], 2)
-        with self.assertRaisesRegex(ValueError, "three submissions"):
+        with self.assertRaisesRegex(ValueError, "3-submission"):
             self.action("redo", segment="V01:K01", reason="Still drifting.")
         with self.assertRaisesRegex(ValueError, "finished generations"):
             self.action("select-best", segment="V01:K01", generation_id="generation-9", reason="Best.")
@@ -615,15 +676,17 @@ class ElementTests(unittest.TestCase):
                     reason="The first version holds its shape best; slight edge shimmer remains.")
         self.assertEqual(self.action("render")["generations"][0]["generation_id"], "generation-1")
         self.assertEqual(self.submit.call_count, calls)
-        with self.assertRaisesRegex(ValueError, "approve"):
-            self.action("assemble")
+        self.assertTrue(self.action("assemble")["candidate"])
         self.assertTrue(self.action("check")["approved"])
         self.assertTrue(Path(self.deliver()).is_file())
 
-    def test_select_best_waits_until_the_retries_are_used(self):
+    def test_select_best_can_undo_a_redo_before_a_new_submission(self):
         self.screened("BLUE_CASE")
-        with self.assertRaisesRegex(ValueError, "redo it instead"):
-            self.action("select-best", segment="V01:K01", generation_id="generation-1", reason="Best so far.")
+        self.action("redo", segment="V01:K01", reason="货物变形")
+        self.action("select-best", segment="V01:K01", generation_id="generation-1", reason="回看后保留第一版")
+        self.assertEqual(self.action("render")["generations"][0]["generation_id"], "generation-1")
+        self.assertEqual(self.submit.call_count, 1)
+        self.assertTrue(self.action("check")["approved"])
 
 
 if __name__ == "__main__":

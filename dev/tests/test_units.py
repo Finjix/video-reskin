@@ -13,12 +13,16 @@ from reskin import pipeline
 class VideoEditRequestTests(unittest.TestCase):
     def test_edit_uses_input_video_length(self):
         from lumos_api import lumos
-        with patch.object(lumos, 'call', return_value={}) as submit:
-            lumos.submit_video_edit({'path': 'clip.mp4'}, [], 'Edit materials')
+        with patch.object(lumos, 'call', return_value={'generation_id':'g1'}) as submit:
+            pipeline.happywan.submit(lumos, {'path': 'clip.mp4'}, [], 'Edit materials')
         body = submit.call_args.args[2]
-        self.assertEqual(body['generation_mode'], 'video_edit')
-        self.assertEqual(body['frame_count'], -1)
-        self.assertNotIn('duration', body)
+        self.assertEqual(body['generation_mode'], 'edit')
+        self.assertEqual(body['model'], 'happywan')
+        self.assertEqual(body['duration'], -1)
+        self.assertEqual(body['resolution'], '1080P')
+        self.assertFalse(body['generate_audio'])
+        self.assertEqual(body['aspect_ratio'], 'adaptive')
+        self.assertEqual(body['reference_videos'][0]['path'], 'clip.mp4')
 
 
 class SizeTests(unittest.TestCase):
@@ -50,7 +54,7 @@ class StyleTests(unittest.TestCase):
     def test_every_style_has_its_prompts(self):
         for name, prompts in pipeline.prompt('styles').items():
             self.assertEqual(set(prompts), {'target', 'image', 'video'}, name)
-            self.assertTrue(pipeline.ascii_only(prompts), name)
+            self.assertTrue(all(v.strip() for v in prompts.values()), name)
 
 
 class NetTests(unittest.TestCase):

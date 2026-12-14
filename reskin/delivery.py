@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from reskin import runtime, screening
+from reskin import runtime, screening, surfaces
 from reskin.common import DELIVERY_FPS_FILTER, FFMPEG, FPS, digest, packet_times, probe, read, run, sha, video_info, write
 
 
@@ -25,9 +26,22 @@ def segment_flags(rows):
     return flags
 
 
+def evidence_ready(row):
+    """Older jobs may have only a subset of the join or flag strips."""
+    if not row.get("sheets") or "flags" not in row or "strips" not in row:
+        return False
+    if not all(Path(p).is_file() for p in [*row["sheets"], *row["strips"]]):
+        return False
+    try:
+        segment_flags([row])
+    except ValueError:
+        return False
+    return True
+
+
 def inspect_encode(video, source, size, audio_tracks):
-    info = video_info(video)
     streams = probe(video)
+    info = video_info(video, streams)
     picture = next(s for s in streams["streams"] if s["codec_type"] == "video")
     sound = [s for s in streams["streams"] if s["codec_type"] == "audio"]
     if ("mp4" not in streams["format"]["format_name"].split(",") or
@@ -46,11 +60,114 @@ def inspect_encode(video, source, size, audio_tracks):
     return len(times), source_duration
 
 
-def stage(folder, source, context, build, repair, *, size, audio_tracks, actions, flags, card_seconds):
-    """Only the manifest committed after all evidence succeeds can be published."""
+def continuity_key(folder):
+    from reskin.continuity import plan_hash
+    return plan_hash(folder / "continuity-plan.json")
+
+
+def progress(folder, context, receipt):
+    pending = folder / "pending.json"
+    report = read(pending) if pending.is_file() else {}
+    if report.get("context") != context or report.get("continuity_key") != continuity_key(folder):
+        return {"next": "assemble"}
+    candidate = Path(report["candidate"])
+    if not candidate.is_file() or sha(candidate) != report["sha256"]:
+        return {"next": "assemble"}
+    if report.get("repairs"):
+        return {"next": "repair", "repairs": report["repairs"], "candidate": str(candidate)}
+    previous = read(receipt) if receipt.is_file() else {}
+    path = Path(previous.get("path", ""))
+    if previous.get("candidate") == str(candidate) and path.is_file() and sha(path) == report["sha256"]:
+        return {"next": "done", "delivery": str(path)}
+    return {"next": "publish", "candidate": str(candidate), "review_id": report["review_id"],
+            "review_page": report.get("review_page")}
+
+
+def improves(old, new):
+    """Never trade one blocked action for another, or a good transition for a new jump."""
+    def defects(report):
+        blocks = {(r["id"], i) for r in report["repairs"] for a, b in r["blocked"] for i in range(a, b)}
+        owners = {t["id"]: tuple(t["parts"]) for t in report.get("diagnosis", {}).get("tasks", [])}
+        flags = Counter((r["kind"], owners.get(r.get("id"), ())) for r in report["final_flags"]
+                        if r["kind"] in ("early-return", "end-card-change", "seam-jump"))
+        return blocks, flags
+
+    a, x = defects(old)
+    b, y = defects(new)
+    return (b <= a and all(n <= x.get(k, 0) for k, n in y.items())
+            and (b != a or sum(y.values()) < sum(x.values())))
+
+
+def repair_surfaces(original, directory, evaluate, mask=None):
+    """Run a full recheck after each encode. Refine only residuals, using the initial input."""
+    def remaining(report):
+        return sum(end - start for row in report["repairs"] if row["kind"] == "surface"
+                   for start, end in row["blocked"])
+
+    best, trials, recheck = original, [], None
+    if not remaining(original):
+        return best, trials
+    for strategy in ("surface", "surface-refine"):
+        path = surfaces.repair_export(original, directory / f"{strategy}.mp4", mask=mask, recheck=recheck)
+        trial = evaluate(path)
+        accepted = improves(best, trial)
+        trials.append({"strategy": strategy, "improved": accepted, **{
+            k: trial[k] for k in ("candidate", "sha256", "surface_report", "diagnosis") if k in trial}})
+        if accepted:
+            best = trial
+        if not 0 < remaining(trial) <= remaining(original):
+            break
+        recheck = trial
+    return best, trials
+
+
+def stage(folder, source, context, build, repair, *, size, audio_tracks, actions, flags, card_seconds,
+          segment_reports=(), seams=(), dissolves=(), surface_check=False, auto_restore=False, foreground_mask=None):
+    """Reuse a complete matching candidate. Commit the pending manifest only after all evidence succeeds."""
+    from reskin.review_page import write_page
+
     folder.mkdir(parents=True, exist_ok=True)
     pending = folder / "pending.json"
-    pending.unlink(missing_ok=True)
+    seams = sorted(set(seams))
+    region_key = continuity_key(folder)
+    checks = [surfaces.VERSION] if surface_check or auto_restore else []
+    if auto_restore:
+        checks.append(surfaces.RESTORE_VERSION)
+    build_key = digest([context, seams, dissolves, region_key, sha(source), sha(repair) if repair is not None else None,
+                        size, audio_tracks, actions, flags, card_seconds, *checks])
+    previous = read(pending) if pending.is_file() else {}
+    if previous.get("build_key") == build_key:
+        files = [previous["source_at_24fps"], previous["template"], *(r["crop"] for r in previous.get("regions", [])),
+                 *previous["sheets"], *previous["strips"], *previous["boundary_sheets"]]
+        if checks:
+            files.append(previous["surface_report"])
+        candidate = Path(previous["candidate"])
+        if (candidate.is_file() and sha(candidate) == previous["sha256"]
+                and all(Path(p).is_file() for p in files)):
+            write_page(previous, segment_reports)
+            return previous
+
+    def evaluate(media, reference=None):
+        return _evaluate(folder, source, context, build, media, size, audio_tracks, actions, flags, card_seconds,
+                         segment_reports, seams, dissolves, checks, region_key, build_key, reference)
+
+    report = evaluate(repair)
+    if auto_restore and any(r["kind"] == "surface" for r in report["repairs"]):
+        first = report["surface_report"]
+        reference = Path(report["source_at_24fps"])
+        with TemporaryDirectory(dir=folder) as td:
+            report, trials = repair_surfaces(report, Path(td), lambda video: evaluate(video, reference), foreground_mask)
+        report["surface_repair"] = {"before": first, "after": report["surface_report"],
+                                    "improved": any(t["improved"] for t in trials), "trials": trials}
+        write(Path(report["candidate"]).with_name("evidence.json"), report)
+    write(pending, report)
+    return report
+
+
+def _evaluate(folder, source, context, build, repair, size, audio_tracks, actions, flags, card_seconds,
+              segment_reports, seams, dissolves, checks, region_key, build_key, aligned):
+    from reskin.review_page import write_page
+
     with TemporaryDirectory(dir=folder) as td:
         temp = Path(td) / "candidate.mp4"
         if repair is None:
@@ -59,7 +176,7 @@ def stage(folder, source, context, build, repair, *, size, audio_tracks, actions
             shutil.copyfile(repair, temp)
         count, source_duration = inspect_encode(temp, source, size, audio_tracks)
         checksum = sha(temp)
-        token = digest([context, checksum, actions, flags, card_seconds])
+        token = digest([context, checksum, actions, flags, card_seconds, seams, dissolves, region_key, *checks])
         evidence = folder / token
         evidence.mkdir(exist_ok=True)
         video = evidence / "candidate.mp4"
@@ -68,15 +185,34 @@ def stage(folder, source, context, build, repair, *, size, audio_tracks, actions
     reference = evidence / "source-24fps.mp4"
     filters = (f"{DELIVERY_FPS_FILTER},scale={size[0]}:{size[1]},setsar=1,"
                f"tpad=stop_duration={1 / FPS}:stop_mode=clone")
-    run([FFMPEG, "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-an", "-vf", filters,
-         "-frames:v", str(count), "-c:v", "libx264", "-crf", "12", "-threads:v", "4", reference])
+    if aligned is None:
+        run([FFMPEG, "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-an", "-vf", filters,
+             "-frames:v", str(count), "-c:v", "libx264", "-crf", "12", "-threads:v", "4", reference])
+    elif aligned != reference:
+        # Same assembly, same aligned source. Do not resample a long original just to verify the correction.
+        shutil.copyfile(aligned, reference)
+    regions = []
+    if region_key:
+        from reskin.continuity import audit
+        audit_result = audit(video, folder / "continuity-plan.json", evidence / "regions", reference=reference)
+        if audit_result["spec_sha256"] != region_key:
+            raise ValueError("the continuity plan changed during screening")
+        regions = [{k: row[k] for k in ("id", "kind", "blocked", "crop", "next", "worst_frame")}
+                   for row in audit_result["checks"]]
+    if checks:
+        regions.append(surfaces.scan(reference, video, evidence))
+    repairs = [row for row in regions if row["blocked"]]
     labels = [f"#{n} {n / FPS:.3f}s" for n in range(count)]
     stats = screening.block_stats(reference, 0, video, 0, count, size, evidence / "screen")
-    final_flags, _ = screening.flicker_flags(stats, range(count))
+    transition_frames = set(seams)
+    for start, end in dissolves:
+        transition_frames.update(range(start, end + 1))
+    final_flags, _ = screening.flicker_flags(stats, range(count), transition_frames)
+    final_flags.extend(screening.join_flags(stats, seams, dissolves))
     card = None if card_seconds is None else min(count, max(0, round(float(card_seconds) * FPS)))
     if card_seconds is not None and float(card_seconds) >= source_duration:
         card = count
-    if card is not None:
+    if card is not None and card < count:
         # A few original gameplay frames spliced in early match the source perfectly.
         # Look for the abrupt loss of an established edit immediately before the title.
         first = card
@@ -98,7 +234,7 @@ def stage(folder, source, context, build, repair, *, size, audio_tracks, actions
     sheets = screening.triplet_sheets(reference, video, range(0, count, FPS // screening.SAMPLE_FPS),
                                       labels, size, evidence / "sheets")
     boundary = []
-    if card is not None:
+    if card is not None and card < count:
         frames = list(range(max(0, card - 4), min(count, card + 4)))
         boundary = screening.triplet_sheets(reference, video, frames, labels, size, evidence / "end-card")
     all_flags = [*flags, *(f["id"] for f in final_flags)]
@@ -109,19 +245,47 @@ def stage(folder, source, context, build, repair, *, size, audio_tracks, actions
                      "flag_groups": [{"ids": [identifier], "disposition": None, "reason": ""}
                                      for identifier in all_flags]})
     report = {"review_id": token, "context": context, "sha256": checksum, "candidate": str(video),
+              "build_key": build_key, "review_page": str(evidence / "review.html"),
+              "continuity_key": region_key, "regions": regions, "repairs": repairs,
               "source": str(source), "source_at_24fps": str(reference), "frames": count, "actions": actions,
               "planned_card_frame": card, "boundary_sheets": boundary, "segment_flags": flags,
               "final_flags": final_flags, "sheets": sheets, "strips": strips, "template": str(template)}
+    if checks:
+        report["surface_report"] = str(evidence / "surface.json")
+    write_page(report, segment_reports)
     write(evidence / "evidence.json", report)
-    write(pending, report)
     return report
 
 
+def review_input(args):
+    if args.input:
+        return read(args.input)
+    return {"review_id": args.reviewed, "summary": (args.reason or "").strip(),
+            "card_frame": args.card_frame}
+
+
 def validate_review(report, review):
+    if report.get("repairs"):
+        raise ValueError("continuity defects remain; repair and reassemble: " + str(report["repairs"]))
     if not isinstance(review, dict):
         raise ValueError("supply the completed final review JSON object")
-    if (review.get("review_id"), review.get("sha256")) != (report["review_id"], report["sha256"]):
+    if review.get("review_id") != report["review_id"] or review.get("sha256", report["sha256"]) != report["sha256"]:
         raise ValueError("review belongs to a different candidate or plan")
+    if "summary" in review and "watched_full_speed" not in review:
+        if any(f["kind"] == "seam-jump" for f in report.get("final_flags", [])):
+            raise ValueError("seam-jump: repair and recheck the join or document each finding in the review JSON")
+        if not isinstance(review["summary"], str) or not review["summary"].strip():
+            raise ValueError("give the final playback and flag review with --reason")
+        planned = report["planned_card_frame"]
+        frame = review.get("card_frame")
+        if frame is None and planned in (None, report["frames"]):
+            return
+        if type(frame) is not int or not 0 <= frame <= report["frames"] or (planned is not None and frame != planned):
+            raise ValueError(f"confirm the observed end-card cut with --card-frame (planned {planned})")
+        return
+    if "sha256" not in review:
+        raise ValueError("keep the candidate SHA-256 from the supplied review template")
+
     def observed(value):
         return isinstance(value, str) and bool(value.strip())
     if review.get("watched_full_speed") is not True or not all(observed(review.get(k)) for k in
@@ -158,11 +322,14 @@ def publish(folder, context, review, destination, receipt_path):
     if not pending.is_file():
         raise ValueError("assemble a final candidate before publishing")
     report = read(pending)
-    if report["context"] != context:
+    if report["context"] != context or report.get("continuity_key") != continuity_key(folder):
         raise ValueError("the plan or reviewed generations changed; assemble again")
     validate_review(report, review)
     video = Path(report["candidate"])
     checksum = report["sha256"]
+    if "summary" in review and "watched_full_speed" not in review:
+        review = {**review, "sha256": checksum,
+                  "flag_ids": [*report["segment_flags"], *(f["id"] for f in report["final_flags"])]}
     destination.parent.mkdir(parents=True, exist_ok=True)
     with runtime.locked(str(destination.resolve()).casefold()):
         with TemporaryDirectory(dir=destination.parent) as td:

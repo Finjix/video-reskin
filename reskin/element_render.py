@@ -1,60 +1,91 @@
-"""Edit original source intervals with Seedance and retain the remote generation and downloaded media evidence."""
+"""Edit original source intervals with HappyWan and retain the remote generation and downloaded media evidence."""
 from __future__ import annotations
 
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from lumos_api import lumos, net
+from reskin import happywan, runtime
+from reskin.target import consistent, instruction, only, single
+from reskin.common import FFMPEG, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
-from reskin import runtime
-from reskin.common import FFMPEG, ROOT, digest, log, read, run, sha, video_info, write
-
-MODEL = lumos.VIDEO_MODEL
-RESOLUTION = lumos.VIDEO_RESOLUTION
+# Part of the on-disk request identity, also needed when inspecting a job offline.
+MODEL = happywan.MODEL
+RESOLUTION = happywan.RESOLUTION
 CASH_GUIDANCE = read(ROOT / "assets/prompts.json")["banknotes"]
 PROTAGONIST_GUIDANCE = read(ROOT / "assets/prompts.json")["protagonist"]
+LIFECYCLE_GUIDANCE = read(ROOT / "assets/prompts.json")["object_lifecycle"]
+SINGLE_GUIDANCE = read(ROOT / "assets/prompts.json")["single_target"]
+
+
+def default_stages(targets, variant):
+    """Several appearances of the same subject share one design."""
+    target = only(targets, "variant")
+    stages = []
+    prompt = (f"Replace {target['element']} with {target['replacement']}. "
+              "Match the original movement and occlusion. Preserve camera, UI and other objects.")
+    for a, b in target["ranges"]:
+        if stages and stages[-1]["range"][1] == a:
+            stages[-1]["range"][1] = b
+            continue
+        stages.append({"range": [a, b], "prompt": prompt,
+                       **({"references": variant["references"]} if "references" in variant else {})})
+    return {"stages": stages}
+
+
+def edit_window(clock, start, end, active):
+    """Keep half a second of action context, expanding short edits to the model minimum where possible."""
+    if clock[end] - clock[start] <= VIDEO_MIN_SECONDS:
+        return start, end
+    left = max(clock[start], clock[active[0]["range"][0]] - .5)
+    right = min(clock[end], clock[active[-1]["range"][1]] + .5)
+    if right - left < VIDEO_MIN_SECONDS:
+        left = max(clock[start], min((left + right - VIDEO_MIN_SECONDS) / 2, clock[end] - VIDEO_MIN_SECONDS))
+        right = left + VIDEO_MIN_SECONDS
+    return max(start, bisect_right(clock, left) - 1), min(end, bisect_left(clock, right))
 
 
 def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, targets=()):
     from reskin.pipeline import FPS, IMAGE_MODEL, build_plan
+    target = only(targets, label) if targets else None
     segments = value.get("stages", value.get("segments")) if isinstance(value, dict) else None
     if not isinstance(segments, list) or not segments:
-        raise ValueError(f"{label}: seedance.segments must describe the original video intervals to edit")
+        raise ValueError(f"{label}: happywan.segments must describe the original video intervals to edit")
+    if not all(isinstance(segment, dict) for segment in segments):
+        raise ValueError(f"{label}: expected a HappyWan segment")
+    # Validate declarations before turning individual stages into combined model prompts.
+    # Otherwise merging adjacent stages silently discards a conflicting subject.
+    target = consistent(([target] if target else []) + [value, *segments])
     result = []
     recipes = {}
     union = []
     for segment in segments:
-        if not isinstance(segment, dict):
-            raise ValueError(f"{label}: expected a Seedance segment")
         span = segment.get("range")
         if (not isinstance(span, list) or len(span) != 2 or not all(type(x) is int for x in span)
                 or not 0 <= span[0] < span[1] or (union and span[0] < union[-1][1])):
-            raise ValueError(f"{label}: Seedance frame intervals must be ordered and disjoint")
+            raise ValueError(f"{label}: HappyWan frame intervals must be ordered and disjoint")
         references = segment.get("references")
         if references is None and job is not None:
             frame = segment.get("reference_frame", span[0])
             description = segment.get("reference_prompt", segment.get("prompt"))
             if type(frame) is not int or not span[0] <= frame < span[1] or not isinstance(description, str) or not description.strip():
                 raise ValueError(f"{label}: invalid reference_frame or reference_prompt")
-            # Name only the designs of the targets this stage shows.
-            design = " + ".join(t["replacement"] for t in targets
-                                if any(lo < span[1] and span[0] < hi for lo, hi in t["ranges"]))
+            design = target["replacement"] if target else description
             edit = (f"Edit this gameplay still in its original art style. Target design: {design}. {description} "
                     "Keep camera, other objects, character and interface in place. " + CASH_GUIDANCE
-                    + " " + PROTAGONIST_GUIDANCE)
+                    + " " + PROTAGONIST_GUIDANCE + " " + SINGLE_GUIDANCE)
             key = digest([source["sha256"], frame, edit, IMAGE_MODEL])
             output = str((job / "elements" / "references" / key / "result.png").resolve())
             recipes[output] = {"frame": frame, "prompt": edit, "model": IMAGE_MODEL}
             references = [output]
-        if (not isinstance(references, list) or not 1 <= len(references) <= 30
+        if (not isinstance(references, list) or not 1 <= len(references) <= happywan.MAX_IMAGES
                 or any(not isinstance(p, str) or not p.strip() for p in references)):
-            raise ValueError(f"{label}: provide 1 to 30 reference images per Seedance segment")
+            raise ValueError(f"{label}: provide 1 to 50 reference images per HappyWan segment")
         prompt = segment.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError(f"{label}: provide the edit prompt for each Seedance segment")
+            raise ValueError(f"{label}: provide the edit prompt for each HappyWan segment")
         result.append({"range": span, "references": [str(Path(p).expanduser().resolve()) for p in references],
                        "prompt": prompt.strip()})
         if union and span[0] == union[-1][1]:
@@ -68,12 +99,12 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
         else:
             covered.append([start, end])
     if union != covered:
-        raise ValueError(f"{label}: Seedance segments must cover exactly the target ranges")
+        raise ValueError(f"{label}: HappyWan segments must cover exactly the target ranges")
     # Style and element edits share the same continuous runs, semantic cuts and end-card handling.
     duration = clock[-1]
-    survey = survey if survey is not None else {"non_game": [], "end_card_start": duration, "cuts": []}
-    if not isinstance(survey, dict) or not all(k in survey for k in ("non_game", "end_card_start", "cuts")):
-        raise ValueError(f"{label}: a source survey needs non_game, end_card_start and cuts in seconds")
+    if survey is not None and not isinstance(survey, dict):
+        raise ValueError(f"{label}: expected a source survey object")
+    survey = {"non_game": [], "end_card_start": duration, "cuts": [], **(survey or {})}
     working_frames = max(1, round(duration * FPS))
     style_plan = build_plan({"frames": working_frames}, survey)
     boundaries = [float(t) for span in survey["non_game"] for t in (span["start"], span["end"])]
@@ -95,9 +126,10 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
         active = [stage for stage in result if stage["range"][0] < end and start < stage["range"][1]]
         if not active:
             continue
+        start, end = edit_window(clock, start, end, active)
         refs = list(dict.fromkeys(p for stage in active for p in stage["references"]))
-        if len(refs) > 30:
-            raise ValueError(f"{label}: select at most 30 distinct references for this shared style segment")
+        if len(refs) > happywan.MAX_IMAGES:
+            raise ValueError(f"{label}: select at most 50 distinct references for this shared style segment")
         notes = []
         for stage in active:
             a, b = stage["range"]
@@ -106,13 +138,15 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
         prompt = (active[0]["prompt"] if len(active) == 1 and active[0]["range"] == [start, end] else
                   "Follow the input timeline in seconds. Preserve the original scene when the target is absent.\n" +
                   "\n".join(notes))
-        outputs.append({"range": [start, end], "references": refs, "prompt": prompt})
+        part = {"range": [start, end], "references": refs, "prompt": prompt}
+        if target:
+            part["target"] = single(target["element"], target["replacement"], label)
+        outputs.append(part)
     return {"segments": outputs, **({"image_tasks": recipes} if recipes else {})}
 
 
-def reference_images(source, plan, *, wait=True):
-    """Generate every missing reference still with Codex image_gen, up to 4 at a time. Codex runs synchronously,
-    so `wait=False` (refs --submit-only) generates them too."""
+def reference_images(source, plan, *, workers=4):
+    """Generate missing Codex stills once, sharing identical requests between variants."""
     from concurrent.futures import ThreadPoolExecutor
     from PIL import Image
     from reskin import codex_image
@@ -145,19 +179,25 @@ def reference_images(source, plan, *, wait=True):
             write(receipt, {**recipe, "generation_id": threads[-1] if threads else None, "sha256": sha(output)})
 
     pending = list(recipes.items())
-    if pending:
-        with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
+    if workers == 1 or len(pending) <= 1:
+        for item in pending:
+            make(item)
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(pending))) as pool:
             list(pool.map(make, pending))
     return {"references": outputs}
 
 
 def signature(source, segment):
-    return digest([MODEL, RESOLUTION, "video_edit", source["sha256"], segment["range"], segment["prompt"],
-                   [sha(Path(p)) for p in segment["references"]]])
+    identity = [MODEL, RESOLUTION, happywan.MODE, source["sha256"], segment["range"], segment["prompt"],
+                [sha(Path(p)) for p in segment["references"]]]
+    if "target" in segment:
+        identity.append(segment["target"])
+    return digest(identity)
 
 
 def segment_folder(folder, index, key):
-    root = folder / "seedance"
+    root = folder / "happywan"
     expected = root / f"{index:02d}-{key[:16]}"
     if expected.exists():
         return expected
@@ -174,7 +214,7 @@ def submission_history(job, ledger, names):
     if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
         return rows
     rows, seen = [], set()
-    for path in (job / "elements").glob("*/seedance/*/request.json"):
+    for path in (job / "elements").glob("*/happywan/*/request.json"):
         request = read(path)
         slot = path.parents[2].name
         record = {"key": request["key"], "source": request["source_sha256"], "slot": slot,
@@ -211,7 +251,7 @@ def range_exhausted(rows, attempt, names, limit):
 def reserve_submission(job, key, source_hash, slot, span, *, check_only=False):
     """Reserve before the paid POST, even when its response might never arrive."""
     if job is None:
-        raise ValueError("a job directory is required before submitting a new Seedance task")
+        raise ValueError("a job directory is required before submitting a new HappyWan task")
     job = job.resolve()
     state = job / "job.json"
     with runtime.locked(str(state)):
@@ -223,7 +263,7 @@ def reserve_submission(job, key, source_hash, slot, span, *, check_only=False):
         from reskin.pipeline import MAX_RETRIES
         segment_limit = 1 + MAX_RETRIES
         if range_exhausted(history, attempt, names, segment_limit):
-            raise ValueError(f"Seedance {slot} {span}: source frames already reached the {segment_limit}-submission limit "
+            raise ValueError(f"HappyWan {slot} {span}: source frames already reached the {segment_limit}-submission limit "
                              f"(initial edit and {MAX_RETRIES} retries)")
         if not check_only:
             write(ledger, [*history, attempt])
@@ -243,17 +283,17 @@ def original_clip(folder, source, span, frame_count):
         partial = folder / "original.partial.mp4"
         start, end = span
         filters = (f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,"
-                   f"tpad=stop_mode=clone:stop_duration={lumos.VIDEO_MIN_SECONDS},fps=24,"
+                   f"tpad=stop_mode=clone:stop_duration={VIDEO_MIN_SECONDS},fps=24,"
                    "scale=w='min(iw,if(gte(iw,ih),-2,1080))':h='min(ih,if(gte(iw,ih),1080,-2))',"
                    "pad=ceil(iw/2)*2:ceil(ih/2)*2,setsar=1")
         run([FFMPEG, "-v", "error", "-y", "-i", source["path"], "-map", "0:v:0", "-an", "-vf", filters,
              "-frames:v", str(frame_count), "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-threads", "4",
              "-pix_fmt", "yuv420p", partial])
         if video_info(partial)["frames"] != frame_count:
-            raise ValueError(f"Seedance reference clip did not produce all {frame_count} input frames")
+            raise ValueError(f"HappyWan reference clip did not produce all {frame_count} input frames")
         partial.replace(clip)
-    if clip.stat().st_size > 190_000_000:
-        raise ValueError("Seedance reference video is too large; split this interval in the plan")
+    if clip.stat().st_size > happywan.MAX_BYTES:
+        raise ValueError("HappyWan reference video is too large; split this interval in the plan")
     return clip
 
 
@@ -261,6 +301,7 @@ def upload_reference(path, working, index):
     from PIL import Image, ImageOps
     from reskin.pipeline import UPLOAD_LIMIT
 
+    lumos, _ = runtime.require_lumos()
     with Image.open(path) as image:
         oriented = ImageOps.exif_transpose(image)
         w, h = oriented.size
@@ -280,21 +321,27 @@ def submit(folder, source, segment, count, identity, *, budget_job=None):
         state = folder / "request.json"
         previous = read(state) if state.exists() else {}
         if previous.get("generation_id") and previous.get("status") not in ("failed", "rejected"):
+            if (previous.get("model"), previous.get("generation_mode")) != (MODEL, happywan.MODE):
+                raise ValueError("incompatible HappyWan receipt")
             return previous
         allowance = (budget_job, identity, source["sha256"], folder.parent.parent.name, segment["range"])
         reserve_submission(*allowance, check_only=True)
-        clip = original_clip(folder, source, segment["range"], count)
+        lumos, _ = runtime.require_lumos()
+        clip_key = digest([source["sha256"], segment["range"], count])
+        cache = budget_job / "elements" / "clips" / clip_key[:24]
+        with runtime.locked(str(cache)):
+            clip = original_clip(cache, source, segment["range"], count)
+        folder.mkdir(parents=True, exist_ok=True)
         video = lumos.upload(clip, "video-to-video")
         with TemporaryDirectory(dir=folder) as td:
             prepared = [upload_reference(Path(p), Path(td), i) for i, p in enumerate(segment["references"])]
         images = [asset for asset, metadata in prepared]
-        prompt = segment["prompt"] + "\n\n" + CASH_GUIDANCE
+        prefix = instruction(segment["target"]) + "\n" if "target" in segment else ""
+        prompt = prefix + segment["prompt"] + "\n\n" + " ".join(
+            [CASH_GUIDANCE, PROTAGONIST_GUIDANCE, LIFECYCLE_GUIDANCE, SINGLE_GUIDANCE])
         reserve_submission(*allowance)
-        started = lumos.submit_video_edit(video, images, prompt, resolution=RESOLUTION, model=MODEL)
-        generation_id = started.get("generation_id")
-        if not isinstance(generation_id, str) or not generation_id.strip():
-            raise ValueError("Seedance submission returned no generation_id")
-        receipt = {"key": identity, "range": segment["range"], "model": MODEL, "generation_mode": "video_edit",
+        generation_id = happywan.submit(lumos, video, images, prompt)
+        receipt = {"key": identity, "range": segment["range"], "model": MODEL, "generation_mode": happywan.MODE,
                    "generation_id": generation_id, "status": "submitted", "source_sha256": source["sha256"],
                    "input_sha256": sha(clip), "input_frames_24fps": count, "prompt": prompt,
                    "reference_images": [metadata for asset, metadata in prepared]}
@@ -305,20 +352,8 @@ def submit(folder, source, segment, count, identity, *, budget_job=None):
         if previous.get("history"):
             receipt["history"] = previous["history"]
         write(state, receipt)
-        log(f"Seedance {segment['range']} submitted {receipt['generation_id']}")
+        log(f"HappyWan {segment['range']} submitted {receipt['generation_id']}")
         return receipt
-
-
-def verify_result(result, expected_id, *, failed=False):
-    if result.get("generation_id") != expected_id:
-        raise ValueError(f"Seedance generation_id mismatch for {expected_id}")
-    config = result.get("generation_config") or {}
-    if not isinstance(config, dict):
-        raise ValueError(f"invalid Seedance generation_config for {expected_id}")
-    # Failed jobs can omit the model configuration. A successful result must positively identify both fields.
-    for field, expected in (("model", MODEL), ("generation_mode", "video_edit")):
-        if (not failed or field in config) and config.get(field) != expected:
-            raise ValueError(f"Seedance {field} mismatch for {expected_id}")
 
 
 def complete(folder, receipt):
@@ -326,13 +361,14 @@ def complete(folder, receipt):
     state = folder / "request.json"
     if receipt.get("status") == "succeeded" and raw.is_file() and sha(raw) == receipt.get("raw_sha256"):
         return receipt
+    lumos, net = runtime.require_lumos()
     try:
         result = lumos.wait(receipt["generation_id"])
     except lumos.GenerationFailed as error:
-        verify_result(error.generation, receipt["generation_id"], failed=True)
+        happywan.verify(error.generation, receipt["generation_id"], failed=True)
         write(state, {**receipt, "status": "failed", "error": str(error)})
         raise
-    verify_result(result, receipt["generation_id"])
+    happywan.verify(result, receipt["generation_id"])
     net.download(lumos.result_urls(result)[0], raw)
     info = video_info(raw)
     updated = {**receipt, "status": "succeeded", "raw_sha256": sha(raw), "raw": str(raw),
@@ -345,20 +381,20 @@ def obtain(folder, source, variant, times, info, *, budget_job=None, submit_only
     """Submit every interval without a live generation, then wait for all of them. With submit_only the call
     returns after submitting, so several variants can render at the same time."""
     from concurrent.futures import ThreadPoolExecutor
-    segments = variant["seedance"]["segments"]
+    segments = variant["happywan"]["segments"]
     specs = []
     for index, segment in enumerate(segments):
         a, b = segment["range"]
         if b > len(times):
-            raise ValueError("Seedance segment exceeds source frame count")
+            raise ValueError("HappyWan segment exceeds source frame count")
         end = times[b] if b < len(times) else info["duration"]
         duration = end - times[a]
-        # A 30 s cut on the style planner's 24 fps clock can land just between two native source frames.
-        if round(duration * 24) > 721 or duration <= 0:
-            raise ValueError("split Seedance ranges into original video intervals of at most 30 seconds")
+        # A 45 s cut on the style planner's 24 fps clock can land just between two native source frames.
+        if round(duration * 24) > happywan.MAX_FRAMES + 1 or duration <= 0:
+            raise ValueError("split HappyWan ranges into original video intervals of at most 45 seconds")
         key = signature(source, segment)
         path = segment_folder(folder, index + 1, key)
-        specs.append((path, segment, min(720, max(lumos.VIDEO_MIN_SECONDS * 24, round(duration * 24))), key))
+        specs.append((path, segment, min(happywan.MAX_FRAMES, max(happywan.MIN_FRAMES, round(duration * 24))), key))
     # Persist each accepted ID before polling. A retry resumes every already-submitted interval.
     requests = [submit(path, source, segment, count, key, budget_job=budget_job) for path, segment, count, key in specs]
     if submit_only:
@@ -388,17 +424,19 @@ def reject(folder, receipt, note):
     return updated
 
 
-def candidates(variant_folder, span):
+def candidates(variant_folder, span, source_hash):
     """Every finished generation of this source interval in this variant whose media is still on disk."""
     found = {}
-    for path in sorted((variant_folder / "seedance").glob("*/request.json")):
+    for path in sorted((variant_folder / "happywan").glob("*/request.json")):
         request = read(path)
         rows = [*request.get("history", [])]
         if request.get("status") == "succeeded":
             rows.append({k: request[k] for k in KEPT if k in request} | {"raw": request.get("raw")})
         for row in rows:
             raw = Path(row.get("raw") or "")
-            if (row.get("range") == span and row.get("generation_id") and raw.is_file()
+            if (row.get("model") == MODEL and row.get("generation_mode") == happywan.MODE
+                    and row.get("source_sha256") == source_hash and row.get("range") == span
+                    and row.get("generation_id") and raw.is_file()
                     and sha(raw) == row.get("raw_sha256")):
                 found[row["generation_id"]] = row
     return found

@@ -1,67 +1,62 @@
-# Commands and data
+# 换画风与通用命令
 
-For Seedance edits that replace one or more objects per output, use the [element work order and commands](elements.md). The following commands describe full-frame style changes.
+命令均从仓库根目录运行，前缀为 `python -m reskin`。下文省略此前缀及工单创建后的 `--job-dir <目录>`。[换元素](elements.md) 的目标区间使用原片帧号，换画风的工单勘察使用秒。
 
-From the repository root, run `python -m reskin init --work-order order.json` with a work order such as this one. Every command below is a `python -m reskin <command>` subcommand run the same way.
+## 工单与续跑
 
 ```json
 {"sources":["D:/footage/source.mp4"],"output_root":"D:/delivery","style":"dark"}
 ```
 
-Use the printed `job_dir` as `--job-dir` for subsequent commands. With `init --job-dir`, name the folder `temp` inside the intended delivery folder. The delivery is `<source name>_S01_<style>.mp4`.
+- `init --work-order order.json` 接受文件、文件列表或目录，目录只读取第一层视频。也可用 `--work-order -` 从标准输入读 JSON。换画风选 `realistic` 或 `dark`。命令会打印工作目录。
+- 默认在 `output_root` 下建立带时间戳的目录，未指定根目录时使用桌面。换画风的成片名为 `<原名>_S01_<风格>.mp4`。换元素明确提供 `output_root` 时，成片直接写入该目录。显式指定 `init --job-dir` 时，成片写入给定的 `output_root`，省略它时写入工作目录的父目录。
+- `status` 可从建单后开始使用。顶层 `next` 表示建议的下一步，指定了 `segment` 时按该段继续。候选已就绪时会显示 `review_page` 与 `review_id`，已发布时显示 `delivery`。
+- `--only S01 S02` 选择原片，`--segment S01:K02` 指定片段。每个原片默认处理首个未批准的片段。独立镜头可以明确指定片段单独工作。连续镜头先检查和批准前段，避免有问题的尾帧影响后段。
 
-Use `--only S01` to select a source or `--segment S01:K02` to select a segment. `refs`, `render` and `check` default to the first unapproved segment of each selected source. Specify `--segment` for `approve`, `redo` and `select-best`.
+## 勘察与切段
 
-## Survey and plan
+`survey` 自动准备 24 fps 无声工作副本并生成采样图。只要元数据时用 `analyze`，检查某一帧用 `survey --only S01 --at 3.25`。工作副本使用 H.264 CRF 16，保持偶数尺寸，短边最多 1080。
 
-Run `analyze` to create the silent 24 fps working copy. Open the sheets from `survey` in order. Their labels follow the source clock. Use `survey --only S01 --at 3.25` for a full-size source frame. Favor cuts at motion starts, camera changes and hard cuts. Record each distinct scene, character, prop and ground surface that needs coverage with a stable ID and the time of its first clear view.
-
-Save the findings as JSON and run `plan --only S01 --input survey.json`. Times are in source seconds. Use the source duration as `end_card_start` when there is no end card. Cut kinds are `motion`, `camera` and `hard_cut`.
+把勘察结果存为 `survey.json`，执行 `plan --only S01 --input survey.json`。只有一条原片时可省略 `--only`。下例在 34.5 秒进入尾板。
 
 ```json
 {
   "non_game": [{"start": 0, "end": 1.5}],
   "end_card_start": 34.5,
   "cuts": [{"time": 27.5, "kind": "camera"}],
-  "inventory": [{"id": "cart", "name": "Supply cart", "kind": "prop", "start": 4, "end": 22, "first_clear": 4.5}]
+  "inventory": [{"id": "cart", "name": "小车", "kind": "prop", "start": 4, "end": 22, "first_clear": 4.5}]
 }
 ```
 
-The plan uses the fewest segments of at most 30 seconds. When a continuous gameplay stretch needs several segments, each is at least 4 seconds. A shorter standalone stretch is padded with its last frame and trimmed after generation. Gameplay slivers under half a second beside non-game stretches stay original.
+没有对应内容的字段可省略。未填 `end_card_start` 表示没有尾板，整条都是游戏画面时可传 `{}`。物件清单用稳定的 ID、出现区间和清晰入镜时间。修订备注而不改变切点时可在原工单重跑 `plan`，已生成的画面保留。
+
+规划器在 24 fps 时间轴上按最少段数切分，使用 HappyWan 编辑模式，每段最长 45 秒。优先采用靠近上限的动作、运镜或硬切点，分别标作 `motion`、`camera`、`hard_cut`。短于 2 秒的独立段用末帧补足，收件后裁回原长度。非游戏段旁不足半秒的零碎游戏画面留作原片。
 
 ## References
 
-Run `refs --segment S01:K02` to get the source range, relevant inventory, accepted images and any continuity images. When the command returns continuity images, compare the previous result's last frame with the current source first frame. Set `use_tail` to true when the scene and camera show consecutive views of the same shot. With `use_tail` set to false, the source first frame is converted automatically.
-
-Choose additional frames on the source clock. List accepted reference IDs for content already covered. Submit with `refs --segment S01:K02 --input refs.json`.
+1. `refs --segment S01:K02` 返回该段范围、物件清单、已验收参考图，以及可用的上段尾帧和本段原片首帧。两个画面属于同一镜头、机位连续时可以选 `use_tail`。否则自动转换本段首帧。
+2. 用 `refs --segment S01:K02 --input refs.json` 提交选帧。下例额外选择原片第 29.5 秒及一张已有图。初段只转换首帧时输入 `{}` 即可。
 
 ```json
 {"use_tail":true,"frames":[29.5],"references":["S01-K01-f108"]}
 ```
 
-Open both files under `images` whenever the command returns a reference for inspection. After inspecting them, pass the returned `generation_id` to `refs --segment S01:K02 --accept <generation_id> --covers <id> <id>`, using the IDs visibly covered. Omit `--covers` when the image covers none of the listed items. This records acceptance and prepares the next reference. Add frames or accepted IDs with `--input` if coverage is incomplete. Use `refs --redo --segment S01:K02` to replace the segment's conversions, provided other segments do not use them.
+3. 当返回 `inspect_reference` 时，打开 `images` 下的原图和转换图，按[参考图标准](review.md#reference-images)检查。通过后用 `refs --segment S01:K02 --accept <generation_id> --covers cart` 记录可见物件。没有清单时省略 `--covers`。该命令会继续准备下一张图。
+4. 需要补充覆盖时更新 `--input`，重新生成该段参考图用 `refs --redo --segment S01:K02`。已被其他片段使用的图先解除引用。首张转换可使用 `assets/styles/<style>.jpg`，后续优先复用已接受的图。每段最多 50 张。
 
-The first conversion uses its source frame and `assets/styles/<style>.jpg` when available. Later conversions reuse accepted images that cover the relevant content. Prefer a smaller set of clear references. The renderer accepts up to 30 images.
+## 生成和交付
 
-## Segment review and delivery
+- `render --segment S01:K02` 提交并等待，附加 `--submit-only` 时只保存 ID。中断后用相同的 `render` 收取结果。已有回包的片段可本地恢复中间片。明确的服务失败单独记录，重跑会占用提交次数。
+- 如提交后断线且没有取得回执，先在 Lumos 核对任务，再用 `render --segment S01:K02 --generation-id <id>` 恢复。程序会核对模型、模式和提示词，不会重复提交。
+- 每段首次提交后最多重试 10 次。连续段用 `check`、`approve` 确认后再继续。发现问题时选已有回包或重做，见[片段复核](review.md#video-segments)。前段换片后，重新确认连续段参考图和生成结果。
+- 所有片段完成后执行 `assemble`。按 24 fps 时钟一次编码，原片插段与尾板直接取自原片。分段检查缺失时自动补齐。随后执行[成片验收](review.md#final-mp4)。
 
-When `refs` returns the reference list, run `render` and `check` for that segment. Check times start at zero for the segment. For example, `check --segment S01:K02 --at 1.5` extracts the source and result at 1.5 seconds into that segment. Inspect and record the result as described in [Review](review.md).
+## 工作文件
 
-A new predecessor requires updated references and a new render for a continuing segment. Approved renders remain pinned to their generations when references change. Generation service failures are recorded separately from quality retries.
-
-Join whole frames of gameplay, original footage and end cards on the source clock. Use straight cuts by default. The agent may choose a dissolve at a shot transition.
-
-For defects, select another full-frame take or regenerate the affected shot. All other visual post-processing requires an explicit user request for that treatment. See the [repair rules](elements.md#seedance-与后期的分工).
-
-The working copy uses H.264 CRF 16, slow, yuv420p and even source dimensions, with the short side capped at 1080 pixels. Delivery uses faststart MP4 with H.264 High, 8-bit yuv420p, CRF 22, medium, a 1080-pixel short side and constant 24 fps. Original audio, when present, is encoded as 44.1 kHz stereo AAC-LC with a 192 kbps target.
-
-After the segment checks, `assemble` stages the encode in the job's final-review directory. Review the exact candidate and run `publish` with the completed observations as described in [Final MP4](review.md#final-mp4). After a best-available selection, run `check --segment S01:Kxx` on the selected generation so its flags carry into final review.
-
-## Job files
-
-- `job.json` and `catalog/` store the work order and normalized media information.
-- `survey/` and `plans/` store source findings, half-open frame ranges and continuity.
-- `references/` stores full-frame images, selections and accepted coverage. `reference-history/` stores replaced images.
-- `image-tasks/` and `state/` store generation IDs (Codex thread IDs for reference images), dependencies, retry history and approvals. `service-failures/` records failed service requests.
-- `review/` contains survey and comparison sheets, full-size inspection frames and selections after retries. `checks/` links each current inspection to its generation.
-- `segments/`, `raw/`, `ai/` and `work/` hold the upload clips, original renders, normalized renders and working media.
+| 位置 | 内容 |
+| --- | --- |
+| `job.json`、`catalog/`、`plans/`、`survey/` | 工单、媒体参数、切点和勘察 |
+| `references/`、`reference-history/`、`image-tasks/` | 参考图、历史和生成记录 |
+| `state/`、`service-failures/` | 任务 ID、重试历史、已批准版本和服务错误 |
+| `segments/`、`raw/`、`ai/`、`work/` | 上传片段、原始回包、时长校正结果和工作副本 |
+| `review/`、`checks/`、`final-review/` | 分段证据、最终候选、复核页、发布收据 |

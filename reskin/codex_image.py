@@ -81,7 +81,7 @@ def fit_aspect(path: Path, aspect: str) -> None:
 
 
 def generate(prompt: str, dst: Path, refs: list[Path] | None = None, aspect: str = "16:9", timeout: float = 1200,
-             retries: int = 1, effort: str = "low", on_thread=None) -> Path:
+             retries: int = 0, effort: str = "low", on_thread=None) -> Path:
     """Generate one image to `dst` (PNG). `on_thread(thread_id)` gets each Codex thread id (for logging)."""
     if aspect not in ASPECTS:
         raise ValueError(f"aspect must be one of {ASPECTS}")
@@ -103,7 +103,7 @@ def generate(prompt: str, dst: Path, refs: list[Path] | None = None, aspect: str
 
 
 def _generate_once(prompt, dst: Path, refs: list[Path], aspect: str, timeout: float, effort: str, on_thread) -> Path:
-    cmd = [codex_exe(), "exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--ephemeral",
+    cmd = [codex_exe(), "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
            "--json", "-c", f'model_reasoning_effort="{effort}"']
     for r in refs:
         cmd += ["-i", str(r)]

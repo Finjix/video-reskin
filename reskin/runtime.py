@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import importlib.util
 import os
 import shutil
 import sys
@@ -15,12 +16,21 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = {"base": ("lumos-api",), "media": ("lumos-api", "pillow"), "login": ("lumos-api", "playwright", "pillow")}
+PACKAGES = {"base": ("lumos-api",), "media": ("pillow",), "login": ("lumos-api", "playwright", "pillow")}
 PIP_INSTALL = "python -m pip install -r requirements.txt"
 
 
 class RuntimeFailure(RuntimeError):
     """Unavailable runtime; retry the original command after fixing the reported cause."""
+
+
+def require_lumos():
+    """Only remote operations need the shared client. Local jobs also work on a review machine."""
+    try:
+        from lumos_api import lumos, net
+    except ModuleNotFoundError as exc:
+        raise RuntimeFailure(f"missing {exc.name} for Lumos: {PIP_INSTALL}") from exc
+    return lumos, net
 
 
 @contextmanager
@@ -84,7 +94,8 @@ def status(feature="base") -> dict:
         try:
             packages[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
-            packages[package] = None
+            # A source checkout on PYTHONPATH has no wheel metadata.
+            packages[package] = ("source" if package == "lumos-api" and importlib.util.find_spec("lumos_api") else None)
     missing = [name for name, version in packages.items() if version is None]
     tools = {}
     if feature == "media":

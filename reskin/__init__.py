@@ -1,1 +1,1 @@
-"""Restyle gameplay videos with full-frame references and Seedance video edits."""
+"""Restyle gameplay videos with full-frame references and HappyWan video edits."""

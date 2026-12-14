@@ -58,8 +58,10 @@ def block_stats(source, source_start, result, result_start, count, size, folder)
     # tblend starts at the second picture: motion n compares frame n with frame n - 1.
     source_motion = [still] * (count - len(source_motion)) + source_motion
     result_motion = [still] * (count - len(result_motion)) + result_motion
-    changed, peak, peak_block, excess, where = [], [], [], [], []
+    changed, peak, peak_block, excess, where, broad = [], [], [], [], [], []
     for d, sm, rm in zip(difference, source_motion, result_motion):
+        # A palette/light change may be small in every cell but affect the entire frame.
+        broad.append(round(sum(max(0, a - b) for a, b in zip(rm, sm)) / cells, 3))
         changed.append(sum(1 for x in d if x >= CHANGE_LEVEL))
         peak.append(max(d))
         peak_block.append(d.index(peak[-1]))
@@ -70,7 +72,33 @@ def block_stats(source, source_start, result, result_start, count, size, folder)
         excess.append(best)
         where.append(at)
     excess[0] = 0   # no earlier picture inside the screened interval
-    return {"grid": [gw, gh], "changed": changed, "peak": peak, "peak_block": peak_block, "excess": excess, "excess_block": where}
+    return {"grid": [gw, gh], "changed": changed, "peak": peak, "peak_block": peak_block,
+            "excess": excess, "excess_block": where, "broad": broad}
+
+
+def join_flags(stats, seams, dissolves=()):
+    """Inspect every dissolve tick, retaining all anchors plus unexpected interior spikes."""
+    result = []
+    anchors = set(seams)
+    ticks = anchors.copy()
+    for start, end in dissolves:
+        if not 0 <= start < end <= len(stats["excess"]):
+            raise ValueError("dissolve is outside the delivery clock")
+        ticks.update(range(start, end + 1))
+    for n in sorted(ticks):
+        if not 0 < n < len(stats["excess"]):
+            continue
+        scores = stats["broad"]
+        nearby = [scores[i] for i in range(max(1, n - 12), min(len(scores), n + 13)) if abs(i - n) > 1]
+        baseline = median(nearby)
+        jump = scores[n] >= max(4, baseline * 2.5, baseline + 3)
+        if not jump and n not in anchors:
+            continue
+        result.append({"kind": "seam-jump" if jump else "join", "frame": n, "frames": [n, n + 1],
+                       "score": scores[n], "baseline": baseline, "block": stats["excess_block"][n],
+                       "note": "Compare both sides for changes in lighting, player, props and action. "
+                               "Align overlapping takes and dissolve, or regenerate if geometry differs."})
+    return result
 
 
 def median(values):
@@ -142,21 +170,41 @@ def block_box(block, grid, size):
     return [x * w, y * h, (x + 1) * w, (y + 1) * h]
 
 
+def frame_selector(frames):
+    """Compress runs and regular samples. Balance the sum for FFmpeg's expression nesting limit."""
+    terms = []
+    i = 0
+    while i < len(frames):
+        first = frames[i]
+        if i + 2 < len(frames) and frames[i+2] - frames[i+1] == frames[i+1] - first:
+            step = frames[i+1] - first
+            while i + 1 < len(frames) and frames[i+1] - frames[i] == step:
+                i += 1
+            term = f"between(n,{first},{frames[i]})"
+            if step > 1:
+                term += f"*not(mod(n-{first},{step}))"
+        else:
+            term = f"eq(n,{first})"
+        terms.append(term)
+        i += 1
+    while len(terms) > 1:
+        terms = ["(" + "+".join(terms[k:k+8]) + ")" for k in range(0, len(terms), 8)]
+    return f"trim=end_frame={frames[-1] + 1},select='{terms[0]}'"
+
+
 def extract_frames(video, frames, folder, size=None):
-    """Exact presentation frames by index, at native size unless bounds are given: {frame: path}."""
+    """Extract exact presentation frames in one decode, even for a long list of sparse events."""
     folder.mkdir(parents=True, exist_ok=True)
     ordered = sorted(set(frames))
     if not ordered:
         return {}
-    # FFmpeg cannot parse a select expression with hundreds of terms: extract in chunks, each trimmed to its span.
-    for chunk in range(0, len(ordered), 48):
-        part = ordered[chunk:chunk + 48]
-        selected = "+".join(f"eq(n\\,{n - part[0]})" for n in part)
-        filters = f"trim=start_frame={part[0]}:end_frame={part[-1] + 1},select={selected}"
-        if size:
-            filters += f",scale={size[0]}:{size[1]}:flags=lanczos,setsar=1"
-        run([FFMPEG, "-v", "error", "-i", video, "-map", "0:v:0", "-vf", filters, "-an", "-fps_mode", "passthrough",
-             "-q:v", "2", "-threads", "1", "-start_number", str(chunk + 1), folder / "%06d.jpg"])
+    filters = frame_selector(ordered)
+    if size:
+        filters += f",scale={size[0]}:{size[1]}:flags=lanczos,setsar=1"
+    script = folder / "frames.ffgraph"
+    script.write_text(filters, encoding="utf-8")
+    run([FFMPEG, "-v", "error", "-i", video, "-map", "0:v:0", "-/filter:v", script, "-an",
+         "-fps_mode", "passthrough", "-q:v", "2", "-threads", "1", folder / "%06d.jpg"])
     paths = sorted(folder.glob("*.jpg"))
     if len(paths) != len(ordered):
         raise ValueError(f"could not extract the requested frames from {video}")

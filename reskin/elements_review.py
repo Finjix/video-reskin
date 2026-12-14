@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from reskin.screening import frame_selector
 from reskin.common import FFMPEG, digest, run
 
 
@@ -40,17 +41,19 @@ def element_sheets(source, result, frames, times, folder, *, full_size=False):
     paths = [source, result] if result else [source]
     # FFmpeg extracts in time order. The caller can put decisive review frames at the front of the sheet.
     image_index = {frame: index for index, frame in enumerate(sorted(set(frames)), 1)}
-    selected = "+".join(f"eq(n\\,{frame})" for frame in image_index)
+    selected = frame_selector(list(image_index))
     count = 1 if full_size else 6
     pages = [folder / f"page-{index // count + 1:03}.jpg" for index in range(0, len(frames), count)]
     if not all(p.is_file() for p in pages):
         with TemporaryDirectory(dir=folder) as td:
             work = Path(td)
             for side, video in enumerate(paths):
-                filters = f"select={selected}"
+                filters = selected
                 if not full_size:
                     filters += ",scale=320:360:force_original_aspect_ratio=decrease:force_divisible_by=2"
-                run([FFMPEG, "-v", "error", "-i", video, "-map", "0:v:0", "-vf", filters, "-an",
+                script = work / "frames.ffgraph"
+                script.write_text(filters, encoding="utf-8")
+                run([FFMPEG, "-v", "error", "-i", video, "-map", "0:v:0", "-/filter:v", script, "-an",
                      "-fps_mode", "passthrough", "-q:v", "2", "-threads", "1", work / f"{side}-%06d.jpg"])
             with Image.open(work / "0-000001.jpg") as image:
                 width, height = image.size
