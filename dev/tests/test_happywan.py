@@ -275,7 +275,7 @@ class HappyWanTests(unittest.TestCase):
                 client.wait.side_effect = TimeoutError("local timeout")
                 with self.assertRaises(TimeoutError):
                     hw.edit(*args, style=True)
-                client.wait.assert_called_once_with("one", poll=60, timeout=3600)
+                client.wait.assert_called_once_with("one")
                 with self.assertRaisesRegex(ValueError, "pending"):
                     hw.edit(*args, style=True, retry="still running")
                 client.wait.side_effect = None
