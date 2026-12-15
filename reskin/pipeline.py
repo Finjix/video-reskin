@@ -447,7 +447,7 @@ def collect_render(job, sid, seg, r):
     if not raw.is_file() or (r.get("raw_sha256") and sha(raw) != r["raw_sha256"]):
         lumos, net = runtime.require_lumos()
         try:
-            result = lumos.wait(r["generation_id"])
+            result = happywan.wait_for_video(lumos, r["generation_id"])
         except lumos.GenerationFailed as error:
             happywan.verify(error.generation, r["generation_id"], failed=True)
             service_failure(job, key, r["generation_id"], error)

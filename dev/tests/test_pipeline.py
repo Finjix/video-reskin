@@ -17,7 +17,7 @@ CLEAN = {'flags': [], 'strips': [], 'timeline': ''}   # screening result of a se
 MODEL = {"model": "happywan", "generation_mode": "edit"}
 
 
-def success(key):
+def success(key, **kwargs):
     return {"generation_id": key, "generation_config": MODEL, "status": "Succeeded"}
 
 
@@ -224,7 +224,7 @@ class GateTests(unittest.TestCase):
         m.put(self.job,'state/S01-K02',{'submissions':1})
         m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])
         m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
-        def failed(key):
+        def failed(key, **kwargs):
             raise lumos.GenerationFailed({'generation_id':key,'status':'Failed','error_message':'busy'})
         with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v3.*busy'):
             self.run_render(failed)
@@ -270,7 +270,7 @@ class GateTests(unittest.TestCase):
             with patch.object(m.runtime, 'require_lumos', side_effect=AssertionError('needs network')):
                 m.render(self.job, 'S01', self.p, s)
             self.assertEqual(m.sha(target), m.sha(raw))
-            wait.assert_called_once_with('active')
+            wait.assert_called_once_with('active', poll=60, timeout=3600)
 
     def test_references_used_later_cannot_be_redone(self):
         m.put(self.job,'references/S01-K02',[{'id':'S01-K01-f0','path':'x.png','covers':[]}])
@@ -500,7 +500,7 @@ class MediaTests(unittest.TestCase):
             with patch.object(lumos,'upload',side_effect=lambda p,*a:{'path':str(p)}),\
                  patch.object(m.codex_image,'generate',side_effect=image_gen),\
                  patch.object(lumos,'submit_happywan_video',side_effect=video_submit) as submit,\
-                 patch.object(lumos,'wait',side_effect=lambda key:{**success(key),'generations':{'media_result':[{'media_url':generations[key]}]}}) as wait,\
+                 patch.object(lumos,'wait',side_effect=lambda key, **kw:{**success(key),'generations':{'media_result':[{'media_url':generations[key]}]}}) as wait,\
                  patch.object(net,'download',side_effect=download):
                 for i,s in enumerate(p['segments']):
                     pending=m.refs(job,'S01',p,s)

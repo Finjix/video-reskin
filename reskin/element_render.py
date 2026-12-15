@@ -385,7 +385,7 @@ def complete(folder, receipt):
         return receipt
     lumos, net = runtime.require_lumos()
     try:
-        result = lumos.wait(receipt["generation_id"])
+        result = happywan.wait_for_video(lumos, receipt["generation_id"])
     except lumos.GenerationFailed as error:
         happywan.verify(error.generation, receipt["generation_id"], failed=True)
         write(state, {**receipt, "status": "failed", "error": str(error), "failed_at": time.time()})

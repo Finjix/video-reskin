@@ -58,6 +58,10 @@ def submit(lumos, video, images, prompt):
     return gid
 
 
+def wait_for_video(lumos, generation_id):
+    return lumos.wait(generation_id, poll=60, timeout=3600)
+
+
 def plan_ranges(count, overlap=2 * FPS, maximum=MAX_FRAMES):
     """Balance consecutive segments so that even the last take has real overlap and usable context."""
     if not MIN_FRAMES <= maximum <= MAX_FRAMES or not 2 <= overlap <= maximum // 2 or count < MIN_FRAMES:
@@ -241,7 +245,7 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
             try:
                 # Some transient provider failures are only reported at the one-hour mark.
                 # A local timeout must leave the original ID resumable.
-                result = lumos.wait(last["generation_id"], timeout=3900, poll=30)
+                result = wait_for_video(lumos, last["generation_id"])
             except lumos.GenerationFailed as exc:
                 verify(exc.generation, last["generation_id"], failed=True)
                 last.update(status="failed", error=str(exc), failed_at=time.time(),
