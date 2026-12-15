@@ -10,6 +10,48 @@ from reskin.common import FFMPEG, read, run, sha, video_info, write
 
 
 class HappyWanTests(unittest.TestCase):
+    def test_new_request_cap_and_historical_take_assembly(self):
+        hw.input_filter((0, 720))
+        hw.input_filter((0, 805), 720)
+        with self.assertRaises(ValueError):
+            hw.input_filter((0, 721))
+        with self.assertRaises(ValueError):
+            hw.input_filter((0, 805), 721)
+        info = dict(width=64, height=48, fps=24, duration=801/24, frames=801)
+        self.assertIn("900/801", hf.normalize(0, info, 900, (64, 48), 801))
+
+    @patch("reskin.happywan.time.sleep")
+    def test_confirmed_failures_wait_and_stop_even_after_restart(self, sleep):
+        from lumos_api import lumos
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src.mp4"
+            run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=white:s=120x72:r=24:d=2", src])
+            args = (root, src, "K01", (0, 48), "night")
+            client = Mock()
+            client.GenerationFailed = lumos.GenerationFailed
+            client.submit_happywan_video.side_effect = [{"generation_id": str(i)} for i in range(4)]
+            client.wait.side_effect = [lumos.GenerationFailed({"status": "Failed", "generation_id": str(i)})
+                                       for i in range(4)]
+            with patch.object(hw.runtime, "require_lumos", return_value=(client, None)):
+                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=3"):
+                    hw.edit(*args, style=True)
+                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=3"):
+                    hw.edit(*args, style=True, retry="again")
+                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=3"):
+                    hw.edit(root, src, "K02", (0, 48), "night", style=True)
+            self.assertEqual(client.submit_happywan_video.call_count, 4)
+            self.assertEqual(sleep.call_count, 3)
+            self.assertTrue(all(179 < c.args[0] <= 180 for c in sleep.call_args_list))
+            self.assertTrue(all(r["failed_at"] for r in read(next(root.glob("*/attempts.json")))))
+
+    @patch("reskin.happywan.time.sleep")
+    @patch("reskin.happywan.time.time", return_value=1000)
+    def test_retry_only_waits_for_remaining_delay(self, now, sleep):
+        hw.wait_for_retry(950)
+        hw.wait_for_retry(800)
+        sleep.assert_called_once_with(130)
+
     def test_wood_grain_and_disappearing_light_are_detected_across_a_gentle_fade(self):
         if not importlib.util.find_spec("cv2"):
             self.skipTest("optional opencv not installed")
@@ -121,10 +163,10 @@ class HappyWanTests(unittest.TestCase):
                 self.assertEqual(client.submit_happywan_video.call_count, 1)
 
     def test_balanced_ranges_and_limit(self):
-        for count in (48, 1080, 1081, 1290, 3491, 7200):
+        for count in (48, 719, 720, 721, 1080, 1081, 1290, 3491, 7200):
             parts = hw.plan_ranges(count)
             self.assertEqual((parts[0][0], parts[-1][1]), (0, count))
-            self.assertTrue(all(48 <= b-a <= 1080 for a, b in parts))
+            self.assertTrue(all(48 <= b-a <= 720 for a, b in parts))
             self.assertTrue(all(a[1]-b[0] == 48 for a, b in zip(parts, parts[1:])))
         with self.assertRaises(ValueError):
             hw.dissolve((0, 648), (648, 1290), 648, 8)
@@ -145,10 +187,10 @@ class HappyWanTests(unittest.TestCase):
 
     def test_retries_do_not_reset_on_prompt_or_range_changes(self):
         history = []
-        for n in range(11):
+        for n in range(4):
             row = hw.reserve(history, "residue" if n else "", str(n), [n, n + 90])
             history.append({**row, "status": "failed" if n % 2 else "succeeded"})
-        with self.assertRaisesRegex(ValueError, "10 retries"):
+        with self.assertRaisesRegex(ValueError, "3 retries"):
             hw.reserve(history, "bad", "changed", [0, 100])
         with self.assertRaisesRegex(ValueError, "defect"):
             hw.reserve(history[:1], "", "same", [0, 100])

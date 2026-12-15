@@ -233,6 +233,10 @@ class SurfaceTests(unittest.TestCase):
             check("exhausted:1")
         rows[-1].update(status="succeeded", raw_sha256=sha(raw))
         self.assertEqual(check("exhausted:1"), "exhausted:1")
+        rows.reverse()
+        with self.assertRaisesRegex(ValueError, "retry budget"):
+            check("exhausted:1")
+        rows.reverse()
         for invalid in ("exhausted:0", "exhausted:2", "repair", True):
             with self.assertRaises(ValueError):
                 check(invalid)

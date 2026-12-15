@@ -616,11 +616,14 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
             request = read(state_file) if state_file.is_file() else {}
             requests.append({"segment": ids[number - 1], "range": part["range"],
                              "status": request.get("status", "waiting"), "generation_id": request.get("generation_id"),
+                             **({"error": request["error"]} if request.get("error") else {}),
                              "approved": segment_ok(number - 1),
-                             "retries": len(request.get("history", []))})
+                             "retries": len(request.get("history", [])) + len(request.get("failed_generation_ids", []))})
         progress = {"next": "assemble" if current else "render"}
         if checked and (final / "pending.json").is_file():
             progress = delivery.progress(final, final_context(delivery.segment_flags(rows)), folder / "delivery.json")
+        if any(r["status"] == "stopped" for r in requests):
+            progress = {"next": "stop"}
         return {"element": variant["element"], "replacement": variant["replacement"],
                 **progress, **selection, "rendered": current, "checked": checked, "approved": approved,
                 "segments": requests, "generation_ids": [r["generation_id"] for r in requests if r["generation_id"]]}

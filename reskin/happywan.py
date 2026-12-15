@@ -3,20 +3,47 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 
 from reskin import runtime
 from reskin.target import instruction, single
-from reskin.common import FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, digest, read, run, sha, video_info, write
+from reskin.common import FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
-MAX_RETRIES = 10
+MAX_RETRIES = 3
+RETRY_INTERVAL = 180
 MODEL = "happywan"
 MODE = "edit"
 RESOLUTION = "1080P"
 MAX_IMAGES = 50
 MAX_BYTES = 200_000_000
 MIN_FRAMES = VIDEO_MIN_SECONDS * FPS
-MAX_FRAMES = 45 * FPS
+MAX_FRAMES = 30 * FPS
+
+
+class ConfirmedFailure(RuntimeError):
+    """Only a verified, terminal provider failure permits automatic resubmission."""
+
+
+def stopped(segment, gid, error):
+    return f"HappyWan stopped {segment}, generation_id={gid}: {error}. No further requests or fallback."
+
+
+def check_stopped(folder):
+    """One variant per folder. Completed jobs remain readable, but a missing part stops new work."""
+    for ledger in folder.glob("*/attempts.json"):
+        rows = read(ledger)
+        if rows and rows[-1].get("stopped"):
+            row = rows[-1]
+            raise ConfirmedFailure(stopped(row["segment"], row["generation_id"], row["error"]))
+
+
+def wait_for_retry(failed_at):
+    if failed_at is not None:
+        remaining = failed_at + RETRY_INTERVAL - time.time()
+        if remaining > 0:
+            log(f"HappyWan failed; waiting {remaining:.1f}s before retry")
+            time.sleep(remaining)
 
 
 def submit(lumos, video, images, prompt):
@@ -77,7 +104,7 @@ def reserve(history, reason, prompt, span):
     if history and history[-1]["status"] not in {"failed", "succeeded"}:
         raise ValueError("resolve the pending submission before retrying")
     if len(history) >= MAX_RETRIES + 1:
-        raise ValueError("HappyWan segment exhausted the initial edit and 10 retries; compare all native takes first")
+        raise ValueError(f"HappyWan segment exhausted the initial edit and {MAX_RETRIES} retries; compare all native takes first")
     if history and not reason.strip():
         raise ValueError("record the observed defect before retrying")
     return {"attempt": len(history) + 1, "reason": reason, "prompt": prompt, "range": list(span),
@@ -109,10 +136,10 @@ def input_filter(span, fit_frames=None):
     a, b = span
     if fit_frames is None:
         if not MIN_FRAMES <= b - a <= MAX_FRAMES:
-            raise ValueError("provide a 2–45 second clip or specify fit_frames for a continuous shot")
+            raise ValueError("provide a 2–30 second clip or specify fit_frames for a continuous shot")
         return f"fps={FPS},trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS"
     if type(fit_frames) is not int or not MIN_FRAMES <= fit_frames <= min(b-a, MAX_FRAMES):
-        raise ValueError("fit_frames must be 2–45 seconds in 24 fps ticks and cannot lengthen the take")
+        raise ValueError("fit_frames must be 2–30 seconds in 24 fps ticks and cannot lengthen the take")
     return (f"settb=AVTB,setpts=PTS-STARTPTS,trim=start={a/FPS:.9f}:end={b/FPS:.9f},"
             f"setpts=(PTS-STARTPTS)*{fit_frames}/{b-a},fps={FPS},"
             f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={fit_frames},setpts=N")
@@ -124,7 +151,6 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
     a, b = span
     if not 0 <= a < b <= round(video_info(source)["duration"] * FPS):
         raise ValueError("provide an in-bounds interval in 24 fps ticks")
-    filters = input_filter(span, fit_frames)
     uploaded_frames = fit_frames or b-a
     if not segment.strip() or not prompt.strip():
         raise ValueError("segment and prompt required")
@@ -166,57 +192,69 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
             write(ledger, history)
         if not last and retry is not None:
             raise ValueError("no previous take for this segment; verify the original directory, source and segment ID")
-        if not last or retry is not None:
-            last = reserve(history, retry or "", text, span)
-            if target:
-                bind_target(folder.parent, source_hash, target)
-                last["target"] = target
-            lumos, _ = runtime.require_lumos()
-            suffix = f"-fit-{fit_frames}" if fit_frames is not None else ""
-            clip = folder / f"input-{a}-{b}{suffix}.mp4"
-            run([FFMPEG, "-y", "-v", "error", "-i", source, "-an", "-vf", filters,
-                 "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", clip])
-            if video_info(clip)["frames"] != uploaded_frames or clip.stat().st_size > MAX_BYTES:
-                raise ValueError("check the HappyWan input length or reduce segment size")
-            media = lumos.upload(clip, "video-to-video")
-            images = [lumos.upload(Path(p), "video-to-video") for p in references]
-            last.update(segment=segment, input_sha256=sha(clip), reference_hashes=reference_hashes,
-                        fit_frames=fit_frames)
-            history.append(last)
-            write(ledger, history)
-            gid = submit(lumos, media, images, text)
-            last.update(status="submitted", generation_id=gid, generation_mode=MODE)
-            write(ledger, history)
-        if last["status"] == "submitting":
-            raise ValueError("unacknowledged HappyWan submission; use --recover-id")
-        if (last["prompt"] != text or last["range"] != list(span) or last.get("fit_frames") != fit_frames
-                or last.get("reference_hashes", []) != reference_hashes):
-            raise ValueError("different prompt/range/images; resume the original request or supply --retry REASON")
-        if last["status"] == "failed":
-            raise ValueError("failed HappyWan take; check the error and use --retry REASON")
-        raw = folder / f"take-{last['attempt']:02d}.mp4"
-        if submit_only or (raw.is_file() and last.get("raw_sha256") == sha(raw)):
-            return last
-        lumos, net = runtime.require_lumos()
-        try:
-            # Some transient provider failures are only reported at the one-hour mark.
-            # A local timeout must leave the original ID resumable.
-            result = lumos.wait(last["generation_id"], timeout=3900, poll=30)
-        except lumos.GenerationFailed as exc:
-            if exc.generation.get("generation_id") == last["generation_id"]:
-                last.update(status="failed", error=str(exc))
+        if last and last["status"] == "failed" and (last.get("stopped") or len(history) >= MAX_RETRIES + 1):
+            raise ConfirmedFailure(stopped(segment, last["generation_id"], last["error"]))
+        while True:
+            if not last or retry is not None:
+                filters = input_filter(span, fit_frames)
+                last = reserve(history, retry or "", text, span)
+                if history and history[-1]["status"] == "failed":
+                    wait_for_retry(history[-1].get("failed_at", ledger.stat().st_mtime))
+                check_stopped(folder.parent)
+                if target:
+                    bind_target(folder.parent, source_hash, target)
+                    last["target"] = target
+                lumos, _ = runtime.require_lumos()
+                suffix = f"-fit-{fit_frames}" if fit_frames is not None else ""
+                clip = folder / f"input-{a}-{b}{suffix}.mp4"
+                run([FFMPEG, "-y", "-v", "error", "-i", source, "-an", "-vf", filters,
+                     "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", clip])
+                if video_info(clip)["frames"] != uploaded_frames or clip.stat().st_size > MAX_BYTES:
+                    raise ValueError("check the HappyWan input length or reduce segment size")
+                media = lumos.upload(clip, "video-to-video")
+                images = [lumos.upload(Path(p), "video-to-video") for p in references]
+                last.update(segment=segment, input_sha256=sha(clip), reference_hashes=reference_hashes,
+                            fit_frames=fit_frames)
+                check_stopped(folder.parent)
+                history.append(last)
                 write(ledger, history)
-            raise
-        verify(result, last["generation_id"])
-        net.download(lumos.result_urls(result)[0], raw)
-        info = video_info(raw)
-        if abs(info["duration"] * FPS - uploaded_frames) > 6:
-            last.update(status="failed", error="unexpected duration")
+                gid = submit(lumos, media, images, text)
+                last.update(status="submitted", generation_id=gid, generation_mode=MODE)
+                write(ledger, history)
+            if last["status"] == "submitting":
+                raise ValueError("unacknowledged HappyWan submission; use --recover-id")
+            if (last["prompt"] != text or last["range"] != list(span) or last.get("fit_frames") != fit_frames
+                    or last.get("reference_hashes", []) != reference_hashes):
+                raise ValueError("different prompt/range/images; resume the original request or supply --retry REASON")
+            if last["status"] == "failed":
+                raise ValueError("failed HappyWan take; check the error and use --retry REASON")
+            raw = folder / f"take-{last['attempt']:02d}.mp4"
+            if submit_only or (raw.is_file() and last.get("raw_sha256") == sha(raw)):
+                return last
+            lumos, net = runtime.require_lumos()
+            try:
+                # Some transient provider failures are only reported at the one-hour mark.
+                # A local timeout must leave the original ID resumable.
+                result = lumos.wait(last["generation_id"], timeout=3900, poll=30)
+            except lumos.GenerationFailed as exc:
+                verify(exc.generation, last["generation_id"], failed=True)
+                last.update(status="failed", error=str(exc), failed_at=time.time(),
+                            stopped=len(history) >= MAX_RETRIES + 1 or uploaded_frames > MAX_FRAMES)
+                write(ledger, history)
+                if last["stopped"]:
+                    raise ConfirmedFailure(stopped(segment, last["generation_id"], exc)) from exc
+                retry = f"Confirmed generation failure: {last['generation_id']}"
+                continue
+            verify(result, last["generation_id"])
+            net.download(lumos.result_urls(result)[0], raw)
+            info = video_info(raw)
+            if abs(info["duration"] * FPS - uploaded_frames) > 6:
+                last.update(status="failed", error="unexpected duration", failed_at=time.time())
+                write(ledger, history)
+                raise ValueError("HappyWan output duration differs by more than six frames")
+            last.update(status="succeeded", raw=str(raw), raw_sha256=sha(raw))
             write(ledger, history)
-            raise ValueError("HappyWan output duration differs by more than six frames")
-        last.update(status="succeeded", raw=str(raw), raw_sha256=sha(raw))
-        write(ledger, history)
-        return last
+            return last
 
 
 def main():

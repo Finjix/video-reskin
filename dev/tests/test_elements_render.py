@@ -106,18 +106,21 @@ class HappyWanSegmentTests(unittest.TestCase):
         self.obtain({**first, "range": [15, 24]})
         self.assertEqual(self.submit.call_count, 4)
 
-    def test_eleven_service_failures_are_the_maximum_including_the_initial_submission(self):
+    @patch("reskin.happywan.time.sleep")
+    def test_four_service_failures_are_the_maximum_including_the_initial_submission(self, sleep):
         def fail(gid):
             raise lumos.GenerationFailed({"generation_id": gid, "status": "Failed"})
 
         self.wait.side_effect = fail
-        for _ in range(11):
-            with self.assertRaises(lumos.GenerationFailed):
-                self.obtain(self.segment)
-        with self.assertRaisesRegex(ValueError, "11-submission"):
+        with self.assertRaisesRegex(RuntimeError, "stopped.*g4"):
             self.obtain(self.segment)
-        self.assertEqual(self.submit.call_count, 11)
-        self.assertEqual(read(self.request())["failed_generation_ids"], [f"g{i}" for i in range(1,11)])
+        self.assertEqual(sleep.call_count, 3)
+        self.assertTrue(all(179 < c.args[0] <= 180 for c in sleep.call_args_list))
+        with self.assertRaisesRegex(RuntimeError, "stopped.*g4"):
+            self.obtain(self.segment)
+        self.assertEqual(self.submit.call_count, 4)
+        self.assertEqual(read(self.request())["status"], "stopped")
+        self.assertEqual(read(self.request())["failed_generation_ids"], [f"g{i}" for i in range(1,4)])
 
     @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_reservations_serialize_and_follow_a_variant_through_plan_reordering(self):
@@ -267,7 +270,8 @@ class HappyWanSegmentTests(unittest.TestCase):
         self.wait.assert_not_called()
         self.assertEqual(self.submit.call_count, 3)
 
-    def test_only_the_failed_interval_resubmits_and_retains_its_history(self):
+    @patch("reskin.happywan.time.sleep")
+    def test_only_the_failed_interval_resubmits_and_retains_its_history(self, sleep):
         second = {**self.segment, "range": [16, 20]}
         def fail_first(generation_id):
             if generation_id == "g1":
@@ -275,16 +279,12 @@ class HappyWanSegmentTests(unittest.TestCase):
             return self.success(generation_id)
 
         self.wait.side_effect = fail_first
-        with self.assertRaises(lumos.GenerationFailed):
-            self.obtain(self.segment, second)
-        self.assertEqual(read(self.request(1))["status"], "failed")
+        first, sibling = self.obtain(self.segment, second)
         original_second = read(self.request(2))
         self.assertEqual(original_second["status"], "succeeded")
-        self.wait.side_effect = self.success
-        self.wait.reset_mock()
-        first, sibling = self.obtain(self.segment, second)
         self.assertEqual(self.submit.call_count, 3)
-        self.wait.assert_called_once_with("g3")
+        sleep.assert_called_once()
+        self.assertCountEqual([c.args[0] for c in self.wait.call_args_list], ["g1", "g2", "g3"])
         self.assertEqual(first["failed_generation_ids"], ["g1"])
         self.assertEqual(first["generation_id"], "g3")
         self.assertEqual(sibling, original_second)

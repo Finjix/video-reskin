@@ -6,6 +6,7 @@ import json
 import math
 import shutil
 import sys
+import time
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -450,8 +451,12 @@ def collect_render(job, sid, seg, r):
         except lumos.GenerationFailed as error:
             happywan.verify(error.generation, r["generation_id"], failed=True)
             service_failure(job, key, r["generation_id"], error)
-            put(job, f"state/{key}", {k: v for k, v in r.items() if k not in ("generation_id", "status", "prompt")})
-            raise RuntimeError(f"{error}; recorded as a service failure: rerun render to submit again") from None
+            failed = {k: v for k, v in r.items() if k not in ("generation_id", "status", "prompt")}
+            failed.update(failed_at=time.time(), submissions=r.get("submissions", len(r.get("history", [])) + 1))
+            if failed["submissions"] >= MAX_RETRIES + 1:
+                failed.update(status="stopped", error=str(error), failed_generation_id=r["generation_id"])
+            put(job, f"state/{key}", failed)
+            raise happywan.ConfirmedFailure(f"{error}; recorded as a service failure") from error
         happywan.verify(result, r["generation_id"])
         net.download(lumos.result_urls(result)[0], raw)
     result = normalize(job, sid, seg, raw, input_frames=r.get("input_frames"))
@@ -466,6 +471,18 @@ def render_available(job, sid, seg, r):
 
 
 def render(job, sid, plan, seg, *, submit_only=False, recover_id=None):
+    while True:
+        for part in plan["segments"]:
+            state = record(job, sid, part)
+            if state.get("status") == "stopped":
+                raise RuntimeError(happywan.stopped(f"{sid}-{part['id']}", state["failed_generation_id"], state["error"]))
+        try:
+            return render_once(job, sid, plan, seg, submit_only=submit_only, recover_id=recover_id)
+        except happywan.ConfirmedFailure:
+            recover_id = None
+
+
+def render_once(job, sid, plan, seg, *, submit_only, recover_id):
     ready(job, sid, plan, seg)
     key = f"{sid}-{seg['id']}"
     r = record(job, sid, seg)
@@ -492,11 +509,14 @@ def render(job, sid, plan, seg, *, submit_only=False, recover_id=None):
 
     attempts = r.get("submissions", len(r.get("history", [])) + bool(r.get("generation_id")))
     if attempts >= 1 + MAX_RETRIES:
-        raise ValueError("HappyWan exhausted the initial edit and 10 retries; select a completed take")
-    lumos, _ = runtime.require_lumos()
+        raise ValueError(f"HappyWan exhausted the initial edit and {MAX_RETRIES} retries; select a completed take")
     a, b = seg["frames"]
     clip = job / "segments" / f"{key}.mp4"
     input_frames = max(MIN_FRAMES, b - a)
+    if input_frames > MAX_FRAMES:
+        raise ValueError("replan this segment before submission: HappyWan inputs must be at most 30 seconds")
+    happywan.wait_for_retry(r.pop("failed_at", None))
+    lumos, _ = runtime.require_lumos()
     if not clip.is_file() or video_info(clip)["frames"] != input_frames:
         ff(["-ss", str(a / FPS), "-i", working(job, sid),
             *encode(f"fps={FPS},trim=end_frame={b - a},tpad=stop_mode=clone:stop_duration={VIDEO_MIN_SECONDS}"),
@@ -649,7 +669,7 @@ def redo(job, sid, plan, seg, reason):
     if not r.get("generation_id") or r.get("status") != "done":
         raise ValueError("collect the completed generation with render before redo")
     if r.get("retries", 0) >= MAX_RETRIES:
-        raise ValueError("10 retries exhausted: compare available versions and use select-best")
+        raise ValueError(f"{MAX_RETRIES} retries exhausted: compare available versions and use select-best")
     history = [*r.get("history", []), {**{k: v for k, v in r.items() if k != "history"}, "review_note": reason}]
     return put(job, f"state/{sid}-{seg['id']}", {"retries": r.get("retries", 0) + 1, "history": history,
                                                  "submissions": r.get("submissions", len(history)), "reason": reason})
@@ -742,6 +762,11 @@ def style_delivery(command, job, state, sid, plan, args):
         checked = rendered and row.get("token") == token and delivery.evidence_ready(row)
         if command == "status":
             next_step = None
+            if r.get("status") == "stopped":
+                report.append({"segment": seg["id"], "status": "stopped", "next": "stop",
+                               "generation_id": r["failed_generation_id"], "error": r["error"],
+                               "retries": r["retries"], "approved": False})
+                continue
             if r.get("status") == "submitting":
                 next_step = "render --segment " + sid + ":" + seg["id"] + " --generation-id <id>"
             elif not rendered:
@@ -767,9 +792,10 @@ def style_delivery(command, job, state, sid, plan, args):
         rows.append(row)
         versions.append([token, sha(result)])
     if command == "status":
-        for item in report:
-            if item["next"]:
-                return {"segments": report, "next": item["next"], "segment": f"{sid}:{item['segment']}"}
+        item = next((r for r in report if r["next"] == "stop"), None)
+        item = item or next((r for r in report if r["next"]), None)
+        if item:
+            return {"segments": report, "next": item["next"], "segment": f"{sid}:{item['segment']}"}
         if len(rows) < len(report):
             return {"segments": report, "next": "assemble"}
     flags = delivery.segment_flags(rows)

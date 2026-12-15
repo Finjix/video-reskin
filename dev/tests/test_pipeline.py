@@ -23,20 +23,20 @@ def success(key):
 
 class PlanTests(unittest.TestCase):
     def test_minimum_segments_and_exact_clock(self):
-        for length in (1,47,48,1079,1080,1081,1440,1441,6000):
+        for length in (1,47,48,719,720,721,1079,1080,1081,1440,1441,6000):
             spans=m.split_run(0,length,[600,700,900,1300])
-            self.assertEqual(len(spans),math.ceil(length/1080))
+            self.assertEqual(len(spans),math.ceil(length/720))
             self.assertEqual(spans[0][0],0)
             self.assertEqual(spans[-1][1],length)
-            self.assertTrue(all(0<b-a<=1080 for a,b in spans))
+            self.assertTrue(all(0<b-a<=720 for a,b in spans))
             self.assertTrue(all(a[1]==b[0] for a,b in zip(spans,spans[1:])))
 
     def test_no_short_segment_when_a_run_needs_several(self):
         for length in (1081,1128,1441,2000):
             for candidates in ([],[1079,1080],[length-1]):
                 spans=m.split_run(0,length,candidates)
-                self.assertEqual(len(spans),math.ceil(length/1080))
-                self.assertTrue(all(m.MIN_FRAMES<=b-a<=1080 for a,b in spans),(length,candidates,spans))
+                self.assertEqual(len(spans),math.ceil(length/720))
+                self.assertTrue(all(m.MIN_FRAMES<=b-a<=720 for a,b in spans),(length,candidates,spans))
         self.assertEqual(m.split_run(0,1081,[]),[[0,540],[540,1081]])
 
     def test_survey_timing_slivers_join_original_footage(self):
@@ -54,7 +54,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(m.working_size(159,91),(158,90))
 
     def test_semantic_cut_near_limit(self):
-        self.assertEqual(m.split_run(0,1700,[930,1050])[0],[0,1050])
+        self.assertEqual(m.split_run(0,1700,[620,700,1050])[0],[0,700])
 
     def test_hard_cut_and_originals_reset_chain(self):
         p=m.build_plan({'frames':2000},{'non_game':[{'start':30,'end':32}],
@@ -199,10 +199,10 @@ class GateTests(unittest.TestCase):
             post.assert_not_called()
 
     def test_repeated_service_failures_cannot_exceed_cap(self):
-        m.put(self.job,"state/S01-K02",{"submissions":11})
+        m.put(self.job,"state/S01-K02",{"submissions":4})
         m.put(self.job,"references/S01-K02",[{"id":"face","path":"face.png"}])
         m.put(self.job,"references/S01-K02-dependency",{"previous":"K01"})
-        with self.assertRaisesRegex(ValueError,"10 retries"):
+        with self.assertRaisesRegex(ValueError,"3 retries"):
             self.run_render(success)
         self.assertEqual(self.submits,[])
 
@@ -219,20 +219,30 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.run_render(success)['generation_id'],'v1')
         self.assertEqual(self.submits,[])
 
-    def test_service_failure_counts_towards_submission_cap(self):
+    @patch("reskin.happywan.time.sleep")
+    def test_service_failure_counts_towards_submission_cap(self, sleep):
         m.put(self.job,'state/S01-K02',{'submissions':1})
         m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])
         m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
         def failed(key):
             raise lumos.GenerationFailed({'generation_id':key,'status':'Failed','error_message':'busy'})
-        with self.assertRaisesRegex(RuntimeError,'service failure'):
+        with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v3.*busy'):
             self.run_render(failed)
         r=m.record(self.job,'S01',self.p['segments'][1])
         self.assertNotIn('generation_id',r)
-        self.assertEqual(r['retries'],1)
-        self.assertEqual(m.saved(self.job,'service-failures/S01-K02')[0]['generation_id'],'v1')
-        self.assertEqual(self.run_render(success)['generation_id'],'v1')
-        self.assertEqual(m.record(self.job,'S01',self.p['segments'][1])['retries'],2)
+        self.assertEqual(r['status'],'stopped')
+        report=m.style_delivery('status',self.job,{},'S01',self.p,None)
+        self.assertEqual(report['next'],'stop')
+        self.assertIn('busy',report['segments'][-1]['error'])
+        self.assertEqual(r['retries'],3)
+        self.assertEqual(r['submissions'],4)
+        self.assertEqual(len(self.submits),3)
+        self.assertEqual(sleep.call_count,2)
+        self.assertTrue(all(179 < c.args[0] <= 180 for c in sleep.call_args_list))
+        self.assertEqual([f['generation_id'] for f in m.saved(self.job,'service-failures/S01-K02')],['v1','v2','v3'])
+        with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v3.*busy'):
+            self.run_render(success)
+        self.assertEqual(self.submits,[])
 
     def test_resume_and_rebuild_without_requiring_an_upload_or_resubmitting(self):
         s = self.p['segments'][1]
@@ -320,13 +330,13 @@ class GateTests(unittest.TestCase):
         submit.assert_not_called()
         self.assertTrue(m.approved(self.job,'S01',self.p,first))
 
-    def test_exactly_ten_redos_shared_across_quality_causes(self):
+    def test_exactly_three_redos_shared_across_quality_causes(self):
         s=self.p['segments'][1]
-        for i in range(10):
+        for i in range(3):
             r=m.redo(self.job,'S01',self.p,s,'seam' if i%2 else 'segment')
             r.update(**MODEL,status='done',generation_id=f'try{i}')
             m.put(self.job,'state/S01-K02',r)
-        with self.assertRaisesRegex(ValueError,'10 retries'):
+        with self.assertRaisesRegex(ValueError,'3 retries'):
             m.redo(self.job,'S01',self.p,s,'again')
 
     def test_best_available_preserves_review_and_all_attempts(self):

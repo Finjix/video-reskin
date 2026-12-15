@@ -12,8 +12,10 @@ from reskin.common import (DELIVERY_CODEC, FFMPEG, FPS, color_args, digest, prob
 
 
 def normalize(index, info, frames, size, fit_frames=None):
-    if fit_frames is not None:
-        happywan.input_filter((0, frames), fit_frames)
+    # Already generated 30–45 s takes remain usable. Only new requests have a 30 s limit.
+    if fit_frames is not None and (type(fit_frames) is not int or
+                                   not happywan.MIN_FRAMES <= fit_frames <= min(frames, 45 * FPS)):
+        raise ValueError("invalid fit_frames for the recorded take")
     expected = fit_frames or frames
     if abs(info["duration"] * FPS - expected) > 6 or info["fps"] != FPS:
         raise ValueError("check take duration and 24 fps clock before aligning")
@@ -145,6 +147,7 @@ def exhausted(part):
     ledger = raw.parent / "attempts.json"
     rows = read(ledger) if ledger.is_file() else []
     return (len({r["generation_id"] for r in rows if r.get("generation_id")}) >= happywan.MAX_RETRIES + 1
+            and rows[-1]["status"] == "succeeded"
             and all(r["status"] in {"failed", "succeeded"} for r in rows)
             and any(r.get("raw_sha256") == sha(raw) and r["status"] == "succeeded" for r in rows))
 
@@ -158,8 +161,10 @@ def finish(plan, folder, candidate=None, review=None, *, defer_restore=False):
     for part in parts:
         take_dir = Path(part["raw"]).resolve().parent
         manifest = take_dir.parent / "target.json"
-        if (take_dir / "attempts.json").is_file() and manifest.is_file():
-            declarations.append(read(manifest))
+        if (take_dir / "attempts.json").is_file():
+            happywan.check_stopped(take_dir.parent)
+            if manifest.is_file():
+                declarations.append(read(manifest))
     target = consistent(declarations)
     if plan.get("foreground_mask") and not plan.get("postprocess"):
         raise ValueError("foreground_mask requires an explicit postprocess exception")

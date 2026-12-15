@@ -1,6 +1,7 @@
 """Edit original source intervals with HappyWan and retain the remote generation and downloaded media evidence."""
 from __future__ import annotations
 
+import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -326,16 +327,24 @@ def upload_reference(path, working, index):
         "path": str(path), "sha256": sha(path), "uploaded_sha256": sha(prepared)}
 
 
-def submit(folder, source, segment, count, identity, *, budget_job=None):
+def submit(folder, source, segment, count, identity, *, budget_job=None, stopped=None):
     with runtime.locked(str(folder.resolve())):
         state = folder / "request.json"
         previous = read(state) if state.exists() else {}
+        if previous.get("status") == "stopped":
+            raise RuntimeError(happywan.stopped(segment["range"], previous["generation_id"], previous["error"]))
         if previous.get("generation_id") and previous.get("status") not in ("failed", "rejected"):
             if (previous.get("model"), previous.get("generation_mode")) != (MODEL, happywan.MODE):
                 raise ValueError("incompatible HappyWan receipt")
             return previous
         allowance = (budget_job, identity, source["sha256"], folder.parent.parent.name, segment["range"])
         reserve_submission(*allowance, check_only=True)
+        if count > happywan.MAX_FRAMES:
+            raise ValueError("replan this segment before submission: HappyWan inputs must be at most 30 seconds")
+        if previous.get("status") == "failed":
+            happywan.wait_for_retry(previous.get("failed_at", state.stat().st_mtime))
+        if stopped is not None and stopped.is_set():
+            return None
         lumos, _ = runtime.require_lumos()
         clip_key = digest([source["sha256"], segment["range"], count])
         cache = budget_job / "elements" / "clips" / clip_key[:24]
@@ -349,6 +358,8 @@ def submit(folder, source, segment, count, identity, *, budget_job=None):
         prefix = instruction(segment["target"]) + "\n" if "target" in segment else ""
         prompt = prefix + segment["prompt"] + "\n\n" + " ".join(
             [CASH_GUIDANCE, PROTAGONIST_GUIDANCE, LIFECYCLE_GUIDANCE, SINGLE_GUIDANCE])
+        if stopped is not None and stopped.is_set():
+            return None
         reserve_submission(*allowance)
         generation_id = happywan.submit(lumos, video, images, prompt)
         receipt = {"key": identity, "range": segment["range"], "model": MODEL, "generation_mode": happywan.MODE,
@@ -376,8 +387,8 @@ def complete(folder, receipt):
         result = lumos.wait(receipt["generation_id"])
     except lumos.GenerationFailed as error:
         happywan.verify(error.generation, receipt["generation_id"], failed=True)
-        write(state, {**receipt, "status": "failed", "error": str(error)})
-        raise
+        write(state, {**receipt, "status": "failed", "error": str(error), "failed_at": time.time()})
+        raise happywan.ConfirmedFailure(str(error)) from error
     happywan.verify(result, receipt["generation_id"])
     net.download(lumos.result_urls(result)[0], raw)
     info = video_info(raw)
@@ -391,6 +402,9 @@ def obtain(folder, source, variant, times, info, *, budget_job=None, submit_only
     """Submit every interval without a live generation, then wait for all of them. With submit_only the call
     returns after submitting, so several variants can render at the same time."""
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    stopped = Event()
     segments = variant["happywan"]["segments"]
     specs = []
     for index, segment in enumerate(segments):
@@ -399,19 +413,38 @@ def obtain(folder, source, variant, times, info, *, budget_job=None, submit_only
             raise ValueError("HappyWan segment exceeds source frame count")
         end = times[b] if b < len(times) else info["duration"]
         duration = end - times[a]
-        # A 45 s cut on the style planner's 24 fps clock can land just between two native source frames.
-        if round(duration * 24) > happywan.MAX_FRAMES + 1 or duration <= 0:
-            raise ValueError("split HappyWan ranges into original video intervals of at most 45 seconds")
+        # The planner's 30 s cut can land just between two native source frames.
+        if duration <= 0:
+            raise ValueError("HappyWan ranges must have positive duration")
         key = signature(source, segment)
         path = segment_folder(folder, index + 1, key)
-        specs.append((path, segment, min(happywan.MAX_FRAMES, max(happywan.MIN_FRAMES, round(duration * 24))), key))
+        receipt = read(path / "request.json") if (path / "request.json").exists() else {}
+        if receipt.get("status") == "stopped":
+            raise RuntimeError(happywan.stopped(segment["range"], receipt["generation_id"], receipt["error"]))
+        count = max(happywan.MIN_FRAMES, round(duration * 24))
+        if count == happywan.MAX_FRAMES + 1:
+            count = happywan.MAX_FRAMES
+        specs.append((path, segment, count, key))
     # Persist each accepted ID before polling. A retry resumes every already-submitted interval.
     requests = [submit(path, source, segment, count, key, budget_job=budget_job) for path, segment, count, key in specs]
     if submit_only:
         return requests
     def collect(pair):
-        spec, receipt = pair
-        return complete(spec[0], receipt)
+        (path, segment, count, key), receipt = pair
+        while True:
+            try:
+                return complete(path, receipt)
+            except happywan.ConfirmedFailure as error:
+                if submission_budget(budget_job, key, source["sha256"], folder.name, segment["range"])[0]:
+                    stopped.set()
+                    state = path / "request.json"
+                    write(state, {**read(state), "status": "stopped"})
+                    raise RuntimeError(happywan.stopped(segment["range"], receipt["generation_id"], error)) from error
+                if stopped.is_set():
+                    return
+                receipt = submit(path, source, segment, count, key, budget_job=budget_job, stopped=stopped)
+                if receipt is None:
+                    return
     with ThreadPoolExecutor(max_workers=min(4, len(requests))) as pool:
         return list(pool.map(collect, zip(specs, requests)))
 

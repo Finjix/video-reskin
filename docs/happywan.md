@@ -4,28 +4,28 @@
 
 ## 分段与生成
 
-1. 对照原片标记动作、硬切、非玩法镜头、尾板首帧。时间统一用 24 fps、从零开始的左闭右开帧号。按真实镜头规划。每个连续镜头可用 `reskin.happywan.plan_ranges(帧数)` 均分出含两秒重叠的区间，再加上镜头起始帧。单段 2 到 45 秒。优先把重叠放在运镜慢、遮挡少、同一物件状态稳定的位置。不要让两个返回片段只在首尾相接。
+1. 对照原片标记动作、硬切、非玩法镜头、尾板首帧。时间统一用 24 fps、从零开始的左闭右开帧号。按真实镜头规划。每个连续镜头可用 `reskin.happywan.plan_ranges(帧数)` 均分出含两秒重叠的区间，再加上镜头起始帧。新请求每段 2 到 30 秒，重叠区也算在 720 帧上限内。优先把重叠放在运镜慢、遮挡少、同一物件状态稳定的位置。不要让两个返回片段只在首尾相接。
 2. 为每个版本单独建目录。提示词写清主角的原衣帽、配色和道具，风格只改变受光和材质。换元素明确被兜住、堆叠、遮挡、卸下、加工和清空时的状态。保持订单图标和钞票。先描述源片中何时该有货、何时必须为空。
 3. 每条换元素成片只改一种对象。在所有片段和重试中指定相同的 `--element` 与 `--replacement`，省略 `--style`。目标记录保存在版本目录的 `target.json`。把不同目标拆成独立版本。生成前对照原片检查提示词和参考图，避免在动作说明里引入第二个替换。示例中的路径和帧号按实际镜头修改。
 4. 若遮挡后造型或朝向漂移，优先从合格片段提取相同动作的清晰画面。在提示词中说明图 1、图 2 各自要约束的内容，按顺序重复添加 `--reference <图片路径>`。收件时沿用相同参数。重试前核对平台状态，服务端明确超时才重试，仍在运行的任务继续按原 ID 收件。
 
 ```powershell
-python -m reskin.happywan --job-dir D:/temp/dark --source D:/in.mp4 --segment K01 --frames 0 744 --style --prompt-file D:/temp/dark/K01.txt --submit-only
-python -m reskin.happywan --job-dir D:/temp/dark --source D:/in.mp4 --segment K02 --frames 480 1290 --style --prompt-file D:/temp/dark/K02.txt --submit-only
-python -m reskin.happywan --job-dir D:/temp/lobster --source D:/in.mp4 --segment K01 --frames 0 744 --element 鱼 --replacement 龙虾 --prompt-file D:/temp/lobster/K01.txt --submit-only
+python -m reskin.happywan --job-dir D:/temp/dark --source D:/in.mp4 --segment K01 --frames 0 690 --style --prompt-file D:/temp/dark/K01.txt --submit-only
+python -m reskin.happywan --job-dir D:/temp/dark --source D:/in.mp4 --segment K02 --frames 600 1290 --style --prompt-file D:/temp/dark/K02.txt --submit-only
+python -m reskin.happywan --job-dir D:/temp/lobster --source D:/in.mp4 --segment K01 --frames 0 690 --element 鱼 --replacement 龙虾 --prompt-file D:/temp/lobster/K01.txt --submit-only
 ```
 
 ### 连续长镜头
 
-优先保留完整运镜。在同一场地连续拍摄、仅略超 45 秒且能看清加速后的动作时，可以把玩法段匀速采样为一条输入。比如把 53.75 秒的玩法段从 1290 帧采样到 1077 帧，保留尾板和原声另行合成。这个方案和分段方案选其一。
+优先保留完整运镜。在同一场地连续拍摄、仅略超 30 秒且能看清加速后的动作时，可以把玩法段匀速采样为一条输入。比如把 32 秒的玩法段从 768 帧采样到 717 帧，保留尾板和原声另行合成。这个方案和分段方案选其一。
 
 ```powershell
-python -m reskin.happywan --job-dir D:/temp/day --source D:/in.mp4 --segment K01 --frames 0 1290 --fit-frames 1077 --style --prompt-file D:/temp/day/K01.txt
+python -m reskin.happywan --job-dir D:/temp/day --source D:/in.mp4 --segment K01 --frames 0 768 --fit-frames 717 --style --prompt-file D:/temp/day/K01.txt
 ```
 
-在拼接计划里填写 `"parts":[{"range":[0,1290],"fit_frames":1077,"raw":"D:/temp/day/take.mp4"}]`。组装器核验模型实际返回时长，按整个原始区间恢复时间轴。核对开头、中间、末尾的动作与原声，同步检查快速移动时的重复帧、拖影、角色和物件形态。满足[后期修复条件](review.md#后期修复条件)且需要运动补帧或恢复原版 UI 时，导入处理好的实际成片重新检查。不要压缩片尾板或音轨。
+在拼接计划里填写 `"parts":[{"range":[0,768],"fit_frames":717,"raw":"D:/temp/day/take.mp4"}]`。组装器核验模型实际返回时长，按整个原始区间恢复时间轴。核对开头、中间、末尾的动作与原声，同步检查快速移动时的重复帧、拖影、角色和物件形态。满足[后期修复条件](review.md#后期修复条件)且需要运动补帧或恢复原版 UI 时，导入处理好的实际成片重新检查。不要压缩片尾板或音轨。
 
-去掉 `--submit-only` 收件。保存响应中的 `raw` 路径和生成 ID。相同命令恢复任务。提交未获确认时先查 Lumos，再用原参数加 `--recover-id <id>` 绑定已核实的 ID。不要重复提交。已失败或需要修正的片段，在同一目录、同一源片、同一片段编号下用 `--retry "秒数、缺陷、修复思路"` 提交一次，后续查询去掉该参数。首次加最多十次重试，换提示词或微调区间不会重置。达到限制后先复查所有原生版本。保留各次结果，不为凑次数重复生成。
+去掉 `--submit-only` 收件。保存响应中的 `raw` 路径和生成 ID。相同命令恢复任务。提交未获确认时先查 Lumos，再用原参数加 `--recover-id <id>` 绑定已核实的 ID。不要重复提交。新请求上限为 720 帧，已有的长片可按原参数收件、组装。收件时只有服务端确认失败才自动重试，每次从确认失败起等待 3 分钟，运行中、查询超时或回执不明时沿用原任务核实。首次提交后最多再试 3 次（共 4 次），包括质量返工。遇到中断或需要修正的片段，在同一目录、同一源片、同一片段编号下用 `--retry "秒数、缺陷、修复思路"` 提交一次，后续查询去掉该参数。换提示词或微调区间不会重置。若最后一次请求失败无法出片，[停止该视频并报告](review.md#请求失败)。若最后一次有回包但画面仍有缺陷，先复查所有原生版本。保留各次结果，不为凑次数重复生成。
 
 ## 拼接与复核
 
@@ -38,13 +38,13 @@ python -m reskin.happywan --job-dir D:/temp/day --source D:/in.mp4 --segment K01
   "size": [1920,1080],
   "actions": ["主角衣着与剪影", "入网到卸货的形态", "加工结束后空槽", "接缝和音画同步"],
   "parts": [
-    {"range":[0,744], "raw":"D:/temp/dark/first.mp4"},
-    {"range":[480,1290], "raw":"D:/temp/dark/second.mp4", "window":[585,630], "dissolve":["auto",12]}
+    {"range":[0,690], "raw":"D:/temp/dark/first.mp4"},
+    {"range":[600,1290], "raw":"D:/temp/dark/second.mp4", "window":[615,675], "dissolve":["auto",12]}
   ]
 }
 ```
 
-先看重叠区的同帧对照。自动选点在给定窗口内寻找整体和中心差异小、运动少的一段。可用 `"dissolve":[595,12]` 指定从第 595 帧开始叠化 12 帧。自动和手动选点都会按源帧对齐，先[自动匹配接缝亮度与色度](review.md#接缝和动作)再叠化，时长不变。出现双影先调窗口或缩短过渡，角色和道具错位先修内容。真实硬切用无重叠区间和 `"hard_cut":true`。导出前复查原片声明文字、标志、数值、钞票和片尾。文字受损先选择其他原生片段或重试。
+先看重叠区的同帧对照。自动选点在给定窗口内寻找整体和中心差异小、运动少的一段。可用 `"dissolve":[625,12]` 指定从第 625 帧开始叠化 12 帧。自动和手动选点都会按源帧对齐，先[自动匹配接缝亮度与色度](review.md#接缝和动作)再叠化，时长不变。出现双影先调窗口或缩短过渡，角色和道具错位先修内容。真实硬切用无重叠区间和 `"hard_cut":true`。导出前复查原片声明文字、标志、数值、钞票和片尾。文字受损先选择其他原生片段或重试。
 
 ## 区域检查
 
