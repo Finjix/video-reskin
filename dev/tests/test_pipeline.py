@@ -454,6 +454,7 @@ class MediaTests(unittest.TestCase):
     def test_unsuitable_tail_uses_converted_first_frame_through_delivery(self):
         self.run_two_segment_production(False)
 
+    @patch.dict("os.environ", RESKIN_DELIVERY_FPS="24")
     def run_two_segment_production(self, suitable_tail):
         style='realistic' if suitable_tail else 'dark'
         styles=m.prompt('styles')

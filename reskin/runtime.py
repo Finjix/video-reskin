@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = {"base": ("lumos-api",), "media": ("pillow",), "login": ("lumos-api", "playwright", "pillow")}
+PACKAGES = {"base": ("lumos-api",), "media": ("pillow",), "login": ("lumos-api", "playwright", "pillow"),
+            "interpolation": ("numpy", "torch")}
 PIP_INSTALL = "python -m pip install -r requirements.txt"
 
 
@@ -98,7 +99,7 @@ def status(feature="base") -> dict:
             packages[package] = ("source" if package == "lumos-api" and importlib.util.find_spec("lumos_api") else None)
     missing = [name for name, version in packages.items() if version is None]
     tools = {}
-    if feature == "media":
+    if feature in ("media", "interpolation"):
         for name in ("ffmpeg", "ffprobe"):
             tools[name] = shutil.which(name)
             if not tools[name]:
@@ -114,8 +115,16 @@ def verify(feature="base") -> dict:
         failures.append("64-bit Python 3.11 or newer required")
     try:
         info = status(feature)
-        failures.extend(f"not installed: {name} ({PIP_INSTALL})" if name in PACKAGES.get(feature, ())
+        failures.extend("install CUDA-enabled PyTorch for 48 fps delivery" if name == "torch" else
+                        f"not installed: {name} ({PIP_INSTALL})" if name in PACKAGES.get(feature, ())
                         else f"not on PATH: {name} (install FFmpeg system-wide)" for name in info["missing"])
+        if feature == "interpolation" and "torch" not in info["missing"]:
+            import torch
+            if torch.cuda.is_available():
+                info["gpu"] = torch.cuda.get_device_name()
+                info["cuda"] = torch.version.cuda
+            else:
+                failures.append("48 fps delivery requires CUDA-enabled PyTorch and an NVIDIA GPU")
     except (OSError, ValueError, KeyError, RuntimeFailure) as exc:
         info = {}
         failures.append(str(exc))

@@ -19,6 +19,8 @@ from reskin.common import FFMPEG, probe, read, run, sha, video_info, write
 
 class ElementTests(unittest.TestCase):
     def setUp(self):
+        # These tests compare the exact 24 fps review bytes, including the original x264 settings.
+        self.enterContext(patch.dict("os.environ", RESKIN_DELIVERY_FPS="24"))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)

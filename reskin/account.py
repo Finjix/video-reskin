@@ -64,7 +64,7 @@ def main() -> None:
     login.add_argument("--no-open", action="store_true", help="only write the QR image, do not open it")
     login.add_argument("--check", action="store_true", help="only check the stored login")
     inspection = command("runtime", cmd_runtime, help="check installed packages and FFmpeg on PATH")
-    inspection.add_argument("--feature", choices=("base", "media", "login"), default="base")
+    inspection.add_argument("--feature", choices=tuple(runtime.PACKAGES), default="base")
     args = parser.parse_args()
     try:
         code = args.handler(args)

@@ -102,6 +102,7 @@ class LocalWorkflowTests(unittest.TestCase):
             single = screening.extract_frames(video, [n], self.root / str(n))
             self.assertEqual(sha(frames[n]), sha(single[n]))
 
+    @patch.dict("os.environ", RESKIN_DELIVERY_FPS="24")
     def test_style_delivery_keeps_all_audio_and_source_color_and_recovers_cached_candidate(self):
         source = self.root / "音轨 & sample.mp4"
         pipeline.ff(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2", "-f", "lavfi", "-i",

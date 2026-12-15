@@ -29,6 +29,8 @@ python -m reskin.happywan --job-dir D:/temp/day --source D:/in.mp4 --segment K01
 
 ## 拼接与复核
 
+拼接、复核和尾板位置都使用 24 fps。通过验收后，`--publish` 默认在本机[两倍补帧到 48 fps](review.md#两倍补帧)，保留母版和每条音轨。
+
 建立 plan.json，使用绝对路径。以下例子适用于开头连续玩法、其余为原片尾板的片源。中间的非玩法段可以用原片截出的 24 fps 片段配合真实硬切。首段从零开始，最后一个区间的结束帧决定切回原片的位置。
 
 ```json

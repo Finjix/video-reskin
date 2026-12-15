@@ -808,7 +808,8 @@ def style_delivery(command, job, state, sid, plan, args):
     if command == "status":
         return {"segments": report, **delivery.progress(folder, context, folder / "delivery.json")}
     if command == "publish":
-        return delivery.publish(folder, context, delivery.review_input(args), dest, folder / "delivery.json")
+        return delivery.publish(folder, context, delivery.review_input(args), dest, folder / "delivery.json",
+                                cuts=delivery.survey_cuts(findings))
     info = video_info(original)
 
     def exhausted(segment):

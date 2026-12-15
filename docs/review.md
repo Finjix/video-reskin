@@ -11,6 +11,29 @@
 3. 对照第一帧尾板和前后游戏画面，确认没有提前切回原画面、闪帧或错误图案。帧号从零开始。例子中的第 432 帧对应 18 秒。检查出缺陷时修好再 `assemble`。无法完成原速复核时保留候选，并说明未完成的项目。
 4. 复核通过后选择一种记录方式。发布前校验候选哈希、计划和生成版本。发布成功会留下 `delivery.json` 收据。
 
+### 两倍补帧
+
+换画风、换元素和 HappyWan 专用组装的发布流程相同。先复核 24 fps 母版，所有验收帧号和 `--card-frame` 均以该母版为准。`publish` 在核验通过后使用 [RIFE](https://github.com/hzwer/Practical-RIFE) 4.26，在原分辨率上以 CUDA FP16 生成中间帧。每条 N 帧的母版输出 2N 帧，尾板首帧号翻倍，播放时长不变。该步骤适用于所有交付，无需开启画面修复权限。
+
+本机实测环境为 RTX 5060 8 GB、CUDA 12.8 版 PyTorch 2.11 和 Python 3.14。已有兼容版本可直接检查。缺少 CUDA 版 PyTorch 时，按本机显卡、驱动和 Python 版本选择 [PyTorch 安装包](https://pytorch.org/get-started/locally/)。上述环境的安装和检查命令如下。
+
+```powershell
+python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+python -m reskin runtime --feature interpolation
+```
+
+首次使用下载 [vs-rife](https://github.com/HolyWu/vs-rife/tree/3488617283db7c428a83ba4a19382285da698b6a) 的网络定义、变形算子和模型权重。程序校验三个文件的 SHA-256。默认缓存位于用户主目录下的 `.cache/video-reskin/<版本号>`。可用 `RESKIN_RIFE_DIR` 指向已有的缓存目录，三个文件放在同一层。补帧在本机进行，不上传视频，不调用 HappyWan。
+
+已有 24 fps 成片可单独补帧，指定新的输出文件。可重复传入 `--cut` 标记硬切和尾板的首帧。工具同时检测明显的场景变化。示例中的第 1314 帧对应 54.75 秒。
+
+```powershell
+python -m reskin.interpolate D:/temp/master.mp4 D:/out/smooth.mp4 --cut 1314
+```
+
+- 普通运动在相邻画面中间新增一帧。运动中遇到一至三帧短重复时，按两个不同画面的实际间隔补齐。长停顿、硬切和最后一帧保持原时序，不跨切点插值。
+- 视频沿用母版分辨率和色彩标记，音轨直接复制。发布前完整解码并核对帧数、时间戳、时长、音频内容和音频起止时间。失败时保留原文件并报告，不自动降级为重复帧。验收后抽看快速运动、遮挡、文字、接缝和尾板，注意插值扭曲或拖影。
+- 发布收据分别记录 `master_sha256` 和交付文件的 `sha256`，补帧详情在 `interpolation`。独立命令在输出旁写入 `.48fps.json`。仅在明确要求 24 fps 交付时设置 `$env:RESKIN_DELIVERY_FPS='24'`，恢复默认使用 `Remove-Item Env:RESKIN_DELIVERY_FPS`。
+
 ### 请求失败
 
 生成服务最终失败，导致任何必需片段缺失时，停止该条视频。报告视频编号、片段、已提交次数、最后一个任务 ID 和平台错误，保留已有交付。其他视频可以继续。不要使用旧结果、局部合成或未完成的片段替代本次返工。以下额度例外只适用于确实有成片可检查的画质问题。

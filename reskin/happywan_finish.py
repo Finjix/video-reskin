@@ -183,7 +183,8 @@ def finish(plan, folder, candidate=None, review=None, *, defer_restore=False):
     if review is not None:
         if candidate is not None:
             raise ValueError("stage the candidate before publishing")
-        return delivery.publish(folder, context, review, Path(plan["destination"]), folder / "delivery.json")
+        cuts = [part["range"][0] for part in parts if part.get("hard_cut")]
+        return delivery.publish(folder, context, review, Path(plan["destination"]), folder / "delivery.json", cuts=cuts)
     result = delivery.stage(folder, source, context,
                             lambda out: compose(source, parts, filters, size, out), candidate, size=size,
                             audio_tracks=info["audio_tracks"], flags={}, actions=plan["actions"],
