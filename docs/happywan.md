@@ -1,6 +1,6 @@
 # Lumos HappyWan 视频编辑
 
-全项目的视频生成统一使用 HappyWan 编辑模式。常规工单用 `python -m reskin render`，本页命令适合连续镜头变速、重叠分段和按段返修。同一任务沿用原入口和目录，避免重复提交。用 `python -m reskin auth` 检查登录。自动选叠化点需要 NumPy，区域检测另需 OpenCV，可用 `python -m pip install numpy opencv-python-headless` 安装缺失依赖。已有可用的 cv2 时无需再装第二个版本。
+全项目的视频生成统一使用 HappyWan 编辑模式。常规工单用 `python -m reskin render`，本页命令适合连续镜头变速、重叠分段和按段返修。同一任务沿用原入口和目录，避免重复提交。用 `python -m reskin auth` 检查登录。自动选叠化点和接缝校色需要 NumPy，区域检测另需 OpenCV，可用 `python -m pip install numpy opencv-python-headless` 安装缺失依赖。已有可用的 cv2 时无需再装第二个版本。
 
 ## 分段与生成
 
@@ -23,7 +23,7 @@ python -m reskin.happywan --job-dir D:/temp/lobster --source D:/in.mp4 --segment
 python -m reskin.happywan --job-dir D:/temp/day --source D:/in.mp4 --segment K01 --frames 0 1290 --fit-frames 1077 --style --prompt-file D:/temp/day/K01.txt
 ```
 
-在拼接计划里填写 `"parts":[{"range":[0,1290],"fit_frames":1077,"raw":"D:/temp/day/take.mp4"}]`。组装器核验模型实际返回时长，按整个原始区间恢复时间轴。核对开头、中间、末尾的动作与原声，同步检查快速移动时的重复帧、拖影、角色和物件形态。需要运动补帧或恢复原版 UI 时，导入处理好的实际成片重新检查。不要压缩片尾板或音轨。
+在拼接计划里填写 `"parts":[{"range":[0,1290],"fit_frames":1077,"raw":"D:/temp/day/take.mp4"}]`。组装器核验模型实际返回时长，按整个原始区间恢复时间轴。核对开头、中间、末尾的动作与原声，同步检查快速移动时的重复帧、拖影、角色和物件形态。满足[后期修复条件](review.md#后期修复条件)且需要运动补帧或恢复原版 UI 时，导入处理好的实际成片重新检查。不要压缩片尾板或音轨。
 
 去掉 `--submit-only` 收件。保存响应中的 `raw` 路径和生成 ID。相同命令恢复任务。提交未获确认时先查 Lumos，再用原参数加 `--recover-id <id>` 绑定已核实的 ID。不要重复提交。已失败或需要修正的片段，在同一目录、同一源片、同一片段编号下用 `--retry "秒数、缺陷、修复思路"` 提交一次，后续查询去掉该参数。首次加最多十次重试，换提示词或微调区间不会重置。达到限制后先复查所有原生版本。保留各次结果，不为凑次数重复生成。
 
@@ -44,7 +44,7 @@ python -m reskin.happywan --job-dir D:/temp/day --source D:/in.mp4 --segment K01
 }
 ```
 
-先看重叠区的同帧对照。自动选点在给定窗口内寻找整体和中心差异小、运动少的一段。可用 `"dissolve":[595,12]` 指定从第 595 帧开始叠化 12 帧。两个片段以源帧对齐，时长不因叠化缩短。出现双影先调窗口或缩短过渡，角色和道具错位先修内容。真实硬切用无重叠区间和 `"hard_cut":true`。导出前复查原片声明文字、标志、数值、钞票和片尾。文字受损先选择其他原生片段或重试。
+先看重叠区的同帧对照。自动选点在给定窗口内寻找整体和中心差异小、运动少的一段。可用 `"dissolve":[595,12]` 指定从第 595 帧开始叠化 12 帧。自动和手动选点都会按源帧对齐，先[自动匹配接缝亮度与色度](review.md#接缝和动作)再叠化，时长不变。出现双影先调窗口或缩短过渡，角色和道具错位先修内容。真实硬切用无重叠区间和 `"hard_cut":true`。导出前复查原片声明文字、标志、数值、钞票和片尾。文字受损先选择其他原生片段或重试。
 
 ## 区域检查
 

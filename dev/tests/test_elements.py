@@ -339,6 +339,7 @@ class ElementTests(unittest.TestCase):
                   for a in range(start, end, 17)]
         planned = element_render.plan({"stages": stages}, spans, "V01", times, survey)["segments"]
         expected = pipeline.build_plan({"frames": 70 * 24}, survey)["segments"]
+        self.assertEqual([row.get("continuous", False) for row in planned], [s["continuous"] for s in expected])
         self.assertEqual([row["range"] for row in planned],
                          [[round(x * 30 / 24) for x in s["frames"]] for s in expected])
         self.assertLess(len(planned), len(stages))

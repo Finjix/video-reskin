@@ -139,6 +139,9 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
                   "Follow the input timeline in seconds. Preserve the original scene when the target is absent.\n" +
                   "\n".join(notes))
         part = {"range": [start, end], "references": refs, "prompt": prompt}
+        if (section["continuous"] and outputs and outputs[-1]["range"][1] == start
+                and any(lo < start < hi for lo, hi in covered)):
+            part["continuous"] = True
         if target:
             part["target"] = single(target["element"], target["replacement"], label)
         outputs.append(part)

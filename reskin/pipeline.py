@@ -9,7 +9,7 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 
-from reskin import codex_image, delivery, happywan, job as JOB, review, runtime, screening
+from reskin import codex_image, delivery, happywan, job as JOB, review, runtime, screening, seam_color
 from reskin.common import (DELIVERY_CODEC, FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, color_args, digest,
                            probe, read, run, sha, video_info, write)
 
@@ -541,6 +541,9 @@ def assemble(job, state, sid, plan, output=None):
         graph.append(f"[0:v:0]fps={FPS}{split}" + "".join(f"[src{i}]" for i in range(originals)))
     orig_index = generated = 0
     labels = []
+    clips = [(job / "ai" / f"{sid}-{s['id']}.mp4", s["frames"][1]-s["frames"][0],
+              s["frames"][0], s.get("continuous", False)) for s in plan["segments"]]
+    matches = seam_color.cut_filters(clips, original["path"])
     for index, row in enumerate(pieces(plan)):
         a, b = row["frames"]
         if row["original"]:
@@ -550,9 +553,10 @@ def assemble(job, state, sid, plan, output=None):
             generated += 1
             inputs.extend(["-threads:v", "2", "-i", job / "ai" / f"{sid}-{row['id']}.mp4"])
             source, start = f"{generated}:v:0", 0
+        match = "" if row["original"] else matches[generated-1]
         labels.append(f"[p{index}]")
         graph.append(f"[{source}]trim=start_frame={start}:end_frame={start + b - a},setpts=PTS-STARTPTS,"
-                     f"scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p{labels[-1]}")
+                     f"scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p{match}{labels[-1]}")
     graph.append("".join(labels) + f"concat=n={len(labels)}:v=1:a=0,settb=1/{FPS},setpts=N[out]")
     audio = ["-map", "0:a", "-af", "apad"] if any(s["codec_type"] == "audio" for s in streams["streams"]) else []
     count = plan["total"]
@@ -772,7 +776,7 @@ def style_delivery(command, job, state, sid, plan, args):
     source = next(s for s in state["sources"] if s["id"] == sid)
     original = JOB.check_source(source, content=True)
     findings = saved(job, f"survey/{sid}")
-    context = digest([source, state["style"], plan, versions, findings, flags])
+    context = digest([source, state["style"], plan, versions, findings, flags, seam_color.VERSION])
     folder = job / "final-review" / sid
     dest = Path(state["delivery_dir"]) / f"{source['name']}_{sid}_{state['style']}.mp4"
     if command == "status":

@@ -10,7 +10,7 @@ from contextlib import nullcontext
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
-from reskin import delivery, element_render, elements_review as review, job as jobs, runtime, screening, surfaces
+from reskin import delivery, element_render, elements_review as review, job as jobs, runtime, screening, seam_color, surfaces
 from reskin import target as target_rule
 from reskin.common import (DELIVERY_CODEC, DELIVERY_FPS_FILTER, FPS, FFMPEG, color_args, digest,
                            packet_times, probe, read, run, sha, video_info, write)
@@ -158,7 +158,9 @@ def variants_from_order(order, sources, delivery, job=None):
 def render_key(source, variant):
     jobs.check_source(source, content=True)
     signatures = [element_render.signature(source, segment) for segment in variant["happywan"]["segments"]]
-    return digest([variant["source"], variant["element"], variant["replacement"], signatures])
+    joins = [i for i, part in enumerate(variant["happywan"]["segments"]) if part.get("continuous")]
+    return digest([variant["source"], variant["element"], variant["replacement"], signatures,
+                   *([seam_color.VERSION, joins] if joins else [])])
 
 
 def playback_times(path):
@@ -222,6 +224,10 @@ def compose(source, variant, generations, output, *, delivery=False):
         boundaries = [int((start + t) * FPS + .5) - first for t in times]
         video_duration = float(video.get("duration") or (info["duration"] - start))
         boundaries.append(max(1, int((start + video_duration) * FPS + .5) - first))
+    segments = variant.get("happywan", {}).get("segments", generations)
+    clips = [(g["raw"], round(g["raw_duration"] * FPS), round(times[g["range"][0]] * FPS),
+              part.get("continuous", False)) for g, part in zip(generations, segments)]
+    matches = seam_color.cut_filters(clips, original)
     for i, generation in enumerate(generations, 1):
         a, b = generation["range"]
         inputs.extend(["-threads:v", "2", "-i", generation["raw"]])
@@ -234,7 +240,7 @@ def compose(source, variant, generations, output, *, delivery=False):
         shift = (round((first + boundaries[a]) * 1_000_000 / FPS) if delivery
                  else int((start + times[a]) * 1_000_000))
         graph_parts.append(f"[{i}:v:0]scale={info['width']}:{info['height']}:flags=lanczos,setsar=1,"
-                           f"format=yuv420p,settb=1/1000000,setpts=(PTS-STARTPTS)*{speed:.12f}+{shift}[gen{i}]")
+                           f"format=yuv420p{matches[i-1]},settb=1/1000000,setpts=(PTS-STARTPTS)*{speed:.12f}+{shift}[gen{i}]")
         enabled = "+".join(f"between(n,{boundaries[max(a, lo)]},{boundaries[min(b, hi)]-1})"
                            for lo, hi in variant["ranges"] if lo < b and a < hi)
         graph_parts.append(f"[{previous}][gen{i}]overlay=ts_sync_mode=nearest:eof_action=repeat:"

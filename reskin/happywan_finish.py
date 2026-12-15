@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from reskin import delivery, happywan, happywan_repair, surfaces
+from reskin import delivery, happywan, happywan_repair, seam_color, surfaces
 from reskin.target import consistent
 from reskin.common import (DELIVERY_CODEC, FFMPEG, FPS, color_args, digest, probe, read, run, sha,
                            video_info, write)
@@ -20,9 +20,32 @@ def normalize(index, info, frames, size, fit_frames=None):
     if abs(info["width"] * size[1] / (info["height"] * size[0]) - 1) > .03:
         raise ValueError("take aspect ratio does not match the source")
     # HappyWan often samples 4k + 1 frames, e.g. 645 frames from a 648-frame reference.
-    return (f"[{index}:v]settb=1/{FPS},setpts=floor(N*{frames}/{info['frames']}),fps={FPS},"
+    return (f"[{index}:v]{clock_filter(info, frames)}"
             f"scale={size[0]}:{size[1]}:flags=lanczos,setsar=1,format=yuv420p,"
             f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=N[v{index}]")
+
+
+def clock_filter(info, frames):
+    return f"settb=1/{FPS},setpts=floor(N*{frames}/{info['frames']}),fps={FPS},"
+
+
+def match_dissolve(filters, left, right, start, length, previous, index):
+    """Measure identical source ticks in both takes, even after restoring fitted durations."""
+    def sample(part):
+        a, b = part["range"]
+        info = video_info(Path(part["raw"]))
+        clock = clock_filter(info, b-a) + "tpad=stop_mode=clone:stop_duration=1,"
+        return seam_color.sample(part["raw"], start-a, length, clock=clock)
+
+    delta = seam_color.estimate(sample(left), sample(right))
+    if not any(delta):
+        return previous, f"v{index}"
+    labels = (f"matchL{index}", f"matchR{index}")
+    for name, label, incoming, pos in ((previous, labels[0], False, start),
+                                       (f"v{index}", labels[1], True, start-right["range"][0])):
+        adjustment = seam_color.ramp(delta, pos, pos+length-1, incoming=incoming)
+        filters.append(f"[{name}]null{adjustment}[{label}]")
+    return labels
 
 
 def choose_transition(left, right, window, length):
@@ -83,7 +106,10 @@ def graph(parts, size):
                     start = choose_transition(parts[i-1], part, part["window"], length)
                 if type(start) is not int or type(length) is not int or start < last_exit or a <= parts[i-1]["range"][0]:
                     raise ValueError("overlapping transitions or invalid frame positions")
-                filters.append(happywan.dissolve((0, end), (a, b), start, length, joined, (previous, f"v{i}")))
+                if not a <= start < start + length <= end or length < 2:
+                    raise ValueError("a dissolve needs at least two shared frames inside a continuous shot")
+                labels = match_dissolve(filters, parts[i-1], part, start, length, previous, i)
+                filters.append(happywan.dissolve((0, end), (a, b), start, length, joined, labels))
                 last_exit = start + length
                 seams.extend([start, start + length // 2, last_exit])
             previous = joined
