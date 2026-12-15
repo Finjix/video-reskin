@@ -77,7 +77,7 @@ def reserve(history, reason, prompt, span):
     if history and history[-1]["status"] not in {"failed", "succeeded"}:
         raise ValueError("resolve the pending submission before retrying")
     if len(history) >= MAX_RETRIES + 1:
-        raise ValueError("HappyWan segment exhausted the initial edit and 10 retries; select a take or repair locally")
+        raise ValueError("HappyWan segment exhausted the initial edit and 10 retries; compare all native takes first")
     if history and not reason.strip():
         raise ValueError("record the observed defect before retrying")
     return {"attempt": len(history) + 1, "reason": reason, "prompt": prompt, "range": list(span),

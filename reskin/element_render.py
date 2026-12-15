@@ -248,6 +248,17 @@ def range_exhausted(rows, attempt, names, limit):
     return False
 
 
+def submission_budget(job, key, source_hash, slot, span):
+    """Use the same overlapping frame ledger for retries and postprocessing eligibility."""
+    order = read(job / "job.json")
+    ledger = job / "elements" / "submissions.json"
+    names = {v["id"]: unicodedata.normalize("NFKC", v["name"]).casefold() for v in order.get("variants", [])}
+    attempt = {"key": key, "source": source_hash, "variant": names.get(slot, slot), "slot": slot, "range": span}
+    history = submission_history(job, ledger, names)
+    from reskin.pipeline import MAX_RETRIES
+    return range_exhausted(history, attempt, names, 1 + MAX_RETRIES), ledger, history, attempt
+
+
 def reserve_submission(job, key, source_hash, slot, span, *, check_only=False):
     """Reserve before the paid POST, even when its response might never arrive."""
     if job is None:
@@ -255,14 +266,10 @@ def reserve_submission(job, key, source_hash, slot, span, *, check_only=False):
     job = job.resolve()
     state = job / "job.json"
     with runtime.locked(str(state)):
-        order = read(state)
-        ledger = job / "elements" / "submissions.json"
-        names = {v["id"]: unicodedata.normalize("NFKC", v["name"]).casefold() for v in order.get("variants", [])}
-        attempt = {"key": key, "source": source_hash, "variant": names.get(slot, slot), "slot": slot, "range": span}
-        history = submission_history(job, ledger, names)
+        exhausted, ledger, history, attempt = submission_budget(job, key, source_hash, slot, span)
         from reskin.pipeline import MAX_RETRIES
         segment_limit = 1 + MAX_RETRIES
-        if range_exhausted(history, attempt, names, segment_limit):
+        if exhausted:
             raise ValueError(f"HappyWan {slot} {span}: source frames already reached the {segment_limit}-submission limit "
                              f"(initial edit and {MAX_RETRIES} retries)")
         if not check_only:

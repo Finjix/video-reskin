@@ -114,7 +114,16 @@ def compose(source, parts, filters, size, output):
          *DELIVERY_CODEC, *color_args(streams), output])
 
 
-def finish(plan, folder, candidate=None, review=None, *, auto_restore=True):
+def exhausted(part):
+    raw = Path(part["raw"]).resolve()
+    ledger = raw.parent / "attempts.json"
+    rows = read(ledger) if ledger.is_file() else []
+    return (len({r["generation_id"] for r in rows if r.get("generation_id")}) >= happywan.MAX_RETRIES + 1
+            and all(r["status"] in {"failed", "succeeded"} for r in rows)
+            and any(r.get("raw_sha256") == sha(raw) and r["status"] == "succeeded" for r in rows))
+
+
+def finish(plan, folder, candidate=None, review=None, *, defer_restore=False):
     source = Path(plan["source"])
     parts = plan["parts"]
     # A manually assembled plan may point at takes from different variant directories.
@@ -126,6 +135,8 @@ def finish(plan, folder, candidate=None, review=None, *, auto_restore=True):
         if (take_dir / "attempts.json").is_file() and manifest.is_file():
             declarations.append(read(manifest))
     target = consistent(declarations)
+    if plan.get("foreground_mask") and not plan.get("postprocess"):
+        raise ValueError("foreground_mask requires an explicit postprocess exception")
     info = video_info(source)
     size = tuple(plan.get("size", [info["width"], info["height"]]))
     filters, seams = graph(parts, size)
@@ -146,7 +157,8 @@ def finish(plan, folder, candidate=None, review=None, *, auto_restore=True):
                             lambda out: compose(source, parts, filters, size, out), candidate, size=size,
                             audio_tracks=info["audio_tracks"], flags={}, actions=plan["actions"],
                             card_seconds=card / FPS, seams=seams, dissolves=dissolves, surface_check=bool(target),
-                            auto_restore=bool(target) and auto_restore and candidate is None, foreground_mask=mask)
+                            postprocess=plan.get("postprocess"), parts=parts, exhausted=exhausted,
+                            defer_restore=defer_restore, foreground_mask=mask)
     diagnosis = happywan_repair.diagnose(plan, result, seams)
     write(folder / "repair-plan.json", diagnosis)
     return {**result, "diagnosis": diagnosis}
@@ -158,7 +170,7 @@ if __name__ == "__main__":
     p.add_argument("folder", type=Path)
     p.add_argument("--candidate", type=Path)
     p.add_argument("--publish", type=Path, help="completed review JSON")
-    p.add_argument("--repair", action="store_true", help="check alternatives and repair local colour flicker, including on --candidate")
+    p.add_argument("--repair", action="store_true", help="compare native takes and joins; postprocessing requires a plan exception")
     p.add_argument("--alternative-candidate", type=Path, action="append", default=[],
                    help="alternate final encode for --repair --candidate, repeatable")
     args = p.parse_args()

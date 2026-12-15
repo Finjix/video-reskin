@@ -584,7 +584,12 @@ class ElementTests(unittest.TestCase):
         repair = self.root / "repaired.mp4"
         pipeline.ff(["-i", standard["candidate"], "-vf", "hflip", "-c:v", "libx264", "-crf", "22",
                      "-c:a", "copy"], repair)
-        repaired = cli("assemble", "--candidate", repair)
+        with self.assertRaisesRegex(RuntimeError, "postprocess"):
+            cli("assemble", "--candidate", repair)
+        with self.assertRaisesRegex(RuntimeError, "retry budget"):
+            cli("assemble", "--candidate", repair, "--postprocess", "exhausted:1")
+        repaired = cli("assemble", "--candidate", repair, "--postprocess", "user-requested")
+        self.assertEqual(repaired["postprocess"], "user-requested")
         self.assertEqual(sha(repair), repaired["sha256"])
         self.assertNotEqual(prior["sha256"], repaired["sha256"])
         write(review_file, prior)
@@ -645,7 +650,7 @@ class ElementTests(unittest.TestCase):
         pipeline.ff(["-i", source, "-vf", "drawbox=color=red:t=fill:enable='lt(n,22)'",
                      "-c:v", "libx264", "-crf", "22"], repaired)
         report = delivery.stage(self.folder / "final-review", source, "test", None, repaired, size=(160, 96),
-                                audio_tracks=0, actions=["opening"], flags={}, card_seconds=1.0)
+                                audio_tracks=0, actions=["opening"], flags={}, card_seconds=1.0, postprocess="user-requested")
         self.assertEqual(report["planned_card_frame"], 24)
         self.assertTrue(all(Path(p).is_file() for p in report["boundary_sheets"]))
         self.assertIn([22, 24], [f["frames"] for f in report["final_flags"] if f["kind"] == "early-return"])

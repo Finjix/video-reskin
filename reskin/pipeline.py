@@ -128,7 +128,7 @@ def reason_text(reason):
 
 
 def service_failure(job, key, generation_id, error):
-    """Keep a failed generation on record; it does not count as a retry."""
+    """Keep failed submissions on record alongside the segment's shared submission count."""
     rows = saved(job, f"service-failures/{key}", [])
     put(job, f"service-failures/{key}", [*rows, {"generation_id": generation_id, "error": str(error)}])
 
@@ -780,8 +780,13 @@ def style_delivery(command, job, state, sid, plan, args):
     if command == "publish":
         return delivery.publish(folder, context, delivery.review_input(args), dest, folder / "delivery.json")
     info = video_info(original)
+
+    def exhausted(segment):
+        return record(job, sid, segment).get("submissions", 0) >= MAX_RETRIES + 1
+
     return delivery.stage(folder, original, context, lambda path: assemble(job, state, sid, plan, path),
                           args.candidate, size=target_size(info["width"], info["height"]), segment_reports=rows,
+                          postprocess=getattr(args, "postprocess", None), parts=plan["segments"], exhausted=exhausted,
                           seams=[s["frames"][0] for s in plan["segments"] if s["continuous"]],
                           audio_tracks=info["audio_tracks"], flags=flags, card_seconds=findings.get("end_card_start"),
                           actions=[f"{s['id']} ({s['frames'][0]/FPS:.2f}–{s['frames'][1]/FPS:.2f}s)"
@@ -826,6 +831,7 @@ def main():
     p.add_argument("--work-order", type=Path)
     p.add_argument("--input", type=Path, help="plan, reference selection, or completed final review for publish")
     p.add_argument("--candidate", type=Path, help="stage a locally repaired final MP4 for review (assemble)")
+    p.add_argument("--postprocess", help="assemble only: user-requested or exhausted:1,2 for failed parts")
     p.add_argument("--segment")
     p.add_argument("--generation-id")
     p.add_argument("--at", type=float, help="full-size frame at seconds from the start of the source (survey) or segment (check)")
@@ -858,7 +864,9 @@ def main():
         state = load(job)
         if args.submit_only and args.command != "render":
             raise ValueError("--submit-only applies to render")
-        if args.candidate or args.command == "publish":
+        if args.postprocess is not None and args.command != "assemble":
+            raise ValueError("--postprocess applies to assemble")
+        if args.candidate or args.postprocess or args.command == "publish":
             items = state["variants" if state["style"] == "elements" else "sources"]
             if not args.only and len(items) == 1:
                 args.only = [items[0]["id"]]

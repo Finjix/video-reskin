@@ -149,6 +149,7 @@ class SurfaceTests(unittest.TestCase):
     def test_happywan_repairs_full_encode_without_optional_mask_or_generation(self):
         src, movie, plan = self.fixtures()
         folder = self.root / "review"
+        plan["postprocess"] = "user-requested"
         first = happywan_finish.finish(plan, folder, candidate=movie)
         self.assertEqual(first["diagnosis"]["decision"], "repair")
         self.assertEqual(first["diagnosis"]["region_checks"], 0)
@@ -172,6 +173,7 @@ class SurfaceTests(unittest.TestCase):
     def test_changing_mask_invalidates_review_and_style_does_not_run_the_detector(self):
         _, movie, plan = self.fixtures(with_mask=True)
         folder = self.root / "review"
+        plan["postprocess"] = "user-requested"
         happywan_finish.finish(plan, folder, movie)
         self.clip("mask", "drawbox=c=white:t=fill")
         with self.assertRaisesRegex(ValueError, "changed"):
@@ -189,7 +191,7 @@ class SurfaceTests(unittest.TestCase):
         def stage():
             return delivery.stage(folder, src, "elements", lambda out: out.write_bytes(movie.read_bytes()), None,
                                   size=(192, 108), audio_tracks=1, actions=["fish"], flags={}, card_seconds=40/24,
-                                  surface_check=True, auto_restore=True)
+                                  surface_check=True, postprocess="user-requested")
         selected = stage()
         self.assertTrue(selected["surface_repair"]["improved"])
         self.assertFalse(selected["repairs"])
@@ -199,9 +201,65 @@ class SurfaceTests(unittest.TestCase):
             restore.assert_not_called()
         self.assertEqual(selected["sha256"], read(folder / "pending.json")["sha256"])
 
-    def test_fresh_happywan_element_assembly_automatically_corrects_its_render(self):
+    def test_native_first_even_for_repair_and_after_cached_postprocessing(self):
+        _, movie, plan = self.fixtures()
+        folder = self.root / "review"
+        with patch.object(surfaces, "repair_export") as repair:
+            native = happywan_finish.finish(plan, folder)
+            self.assertTrue(native["repairs"])
+            self.assertNotIn("surface_repair", native)
+            result = happywan_repair.repair(plan, folder)
+            self.assertEqual(result["sha256"], native["sha256"])
+            with self.assertRaisesRegex(ValueError, "postprocess"):
+                happywan_repair.repair(plan, folder, candidate=movie)
+            repair.assert_not_called()
+        clean = happywan_finish.finish({**plan, "postprocess": "user-requested"}, folder)
+        self.assertFalse(clean["repairs"])
+        self.assertEqual(happywan_finish.finish(plan, folder)["sha256"], native["sha256"])
+
+    def test_retry_exception_checks_ledger_and_selected_take(self):
+        from reskin.common import write
+        _, _, plan = self.fixtures()
+        parts = plan["parts"]
+        raw = Path(parts[0]["raw"])
+        rows = [{"status": "failed", "generation_id": str(i)} for i in range(happywan.MAX_RETRIES)]
+        def check(option):
+            write(raw.parent / "attempts.json", rows)
+            return delivery.postprocess_reason(option, parts, happywan_finish.exhausted)
+        with self.assertRaisesRegex(ValueError, "retry budget"):
+            check("exhausted:1")
+        rows.append({"status": "submitted", "generation_id": "last"})
+        with self.assertRaisesRegex(ValueError, "retry budget"):
+            check("exhausted:1")
+        rows[-1].update(status="succeeded", raw_sha256=sha(raw))
+        self.assertEqual(check("exhausted:1"), "exhausted:1")
+        for invalid in ("exhausted:0", "exhausted:2", "repair", True):
+            with self.assertRaises(ValueError):
+                check(invalid)
+        parts.append(parts[0])
+        with self.assertRaisesRegex(ValueError, "only within"):
+            check("exhausted:1")
+        raw.write_bytes(b"different")
+        with self.assertRaisesRegex(ValueError, "retry budget"):
+            check("exhausted:1,2")
+
+    def test_surface_failure_tries_another_native_take_before_local_repair(self):
+        _, _, plan = self.fixtures()
+        alternate = self.clip("clean-take", "drawbox=x=12:y=12:w=50:h=48:c=0x1144cb:t=fill", duration=40/24)
+        plan["parts"][0]["alternatives"] = [str(alternate)]
+        with patch.object(surfaces, "repair_export") as repair:
+            chosen = happywan_repair.repair(plan, self.root / "review")
+            repair.assert_not_called()
+        self.assertFalse(chosen["repairs"])
+        self.assertIsNone(chosen["postprocess"])
+        self.assertEqual(read(chosen["selected_plan"])["parts"][0]["raw"], str(alternate))
+
+    def test_explicit_exception_allows_foreground_mask(self):
         _, _, plan = self.fixtures(with_mask=True)
         folder = self.root / "review"
+        with self.assertRaisesRegex(ValueError, "foreground_mask"):
+            happywan_finish.finish(plan, folder)
+        plan["postprocess"] = "user-requested"
         result = happywan_finish.finish(plan, folder)
         self.assertFalse(result["repairs"])
         self.assertTrue(result["surface_repair"]["improved"])
@@ -220,7 +278,7 @@ class SurfaceTests(unittest.TestCase):
         # Correcting only part of it creates a new, detectable colour step.
         result = delivery.stage(self.root / "stage", src, "shadow", lambda p: p.write_bytes(movie.read_bytes()),
                                 None, size=(192, 108), audio_tracks=1, actions=["fish"], flags={},
-                                card_seconds=40/24, surface_check=True, auto_restore=True)
+                                card_seconds=40/24, surface_check=True, postprocess="user-requested")
         history = result["surface_repair"]
         self.assertFalse(result["repairs"])
         self.assertTrue(history["improved"])

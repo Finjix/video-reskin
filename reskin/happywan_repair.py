@@ -59,7 +59,7 @@ def repair(plan, folder, *, candidate=None, alternatives=()):
     if alternatives and candidate is None:
         raise ValueError("supply the current candidate when testing complete repaired exports")
     # Manage the correction here, after selecting takes. Do not run it twice.
-    best = finish(plan, folder, candidate, auto_restore=False)
+    best = finish(plan, folder, candidate, defer_restore=True)
     initial = best["diagnosis"]
     best_plan = deepcopy(plan)
     log = []
@@ -75,7 +75,7 @@ def repair(plan, folder, *, candidate=None, alternatives=()):
                 if "templates" in row:
                     row["templates"] = [str((folder / p).resolve()) for p in row["templates"]]
             write(trial / "continuity-plan.json", spec)
-        return finish(variant, trial, media, auto_restore=False)
+        return finish(variant, trial, media, defer_restore=True)
 
     def attempt(variant, media=None, strategy="alternative"):
         nonlocal best_plan, best
@@ -96,7 +96,7 @@ def repair(plan, folder, *, candidate=None, alternatives=()):
         for i, part in enumerate(plan["parts"]):
             for alternative in part.get("alternatives", []):
                 # A property failure should change only the take visible during that failure.
-                if not any(i in task["parts"] and task["kind"] not in ("seam-jump", "surface")
+                if not any(i in task["parts"] and task["kind"] != "seam-jump"
                            for task in best["diagnosis"]["tasks"]):
                     break
                 if sha(Path(alternative)) != sha(Path(best_plan["parts"][i]["raw"])):
@@ -112,18 +112,20 @@ def repair(plan, folder, *, candidate=None, alternatives=()):
                 variant["parts"][i]["dissolve"][0] = "auto"
                 attempt(variant, strategy="transition")
 
-    # Operate on the selected, already composited movie. This keeps approved overlays
-    # and never turns a background defect into a paid model retry.
-    best, trials = repair_surfaces(best, folder / "trials" / best["review_id"],
-                                   lambda media: evaluate(best_plan, media), best_plan.get("foreground_mask"))
-    log.extend(trials)
+    # Partial exhaustion permits only a supplied repair of those specific parts.
+    reason = best["postprocess"]
+    if reason and (reason == "user-requested" or candidate is None):
+        best, trials = repair_surfaces(best, folder / "trials" / best["review_id"],
+                                       lambda media: evaluate(best_plan, media), best_plan.get("foreground_mask"))
+        log.extend(trials)
 
     if any(r["improved"] for r in log):
         from reskin.delivery import continuity_key
         if key != continuity_key(folder):
             raise ValueError("continuity checks changed during repair")
         # Re-check the selected bytes with the original survey and bind the review to the selected plan.
-        selected = finish(best_plan, folder, Path(best["candidate"]))
+        media = Path(best["candidate"]) if reason else None
+        selected = finish(best_plan, folder, media)
         if selected["sha256"] != best["sha256"]:
             raise ValueError("selected export changed during repair")
         best = selected

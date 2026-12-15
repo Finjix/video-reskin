@@ -46,7 +46,7 @@ python -m reskin status --job-dir $job
 
 - 还没看过原片时，先省略 `surveys` 和 `variants`，执行 `init`、`survey`，再用 `plan --input variants.json` 登记。简单工单会自动生成分段提示。已有参考图可直接给 `references`。
 - `render --submit-only` 只提交，随后用 `render` 收取同一批任务。已有生成 ID 会复用。确认失败的任务再次运行可能产生新费用，回执不明时先查任务记录。
-- `assemble` 自动补齐分段检查，导出候选 MP4、逐帧筛查结果和本地 `review.html`。相同输入重跑可复用完整结果。返修成片用 `assemble --candidate <文件>`。查看进度时按 `status` 的 `next` 和 `segment` 继续。
+- `assemble` 自动补齐分段检查，导出候选 MP4、逐帧筛查结果和本地 `review.html`。相同输入重跑可复用完整结果。返工优先换用合格的原生整帧片段，按需重试缺陷段。查看进度时按 `status` 的 `next` 和 `segment` 继续。
 - 打开 `review_page`，对照原片原速带声看完候选，检查动作、告警和尾板。确认通过后，用 `publish --reviewed <review_id> --reason "<实看结论>"` 发布。存在已规划的尾板时加 `--card-frame <实测的24fps首帧号>`。多版加 `--only V01`。详细验收表仍可用 `publish --input <review.json>`。
 
 ## 换画风
@@ -59,7 +59,7 @@ python -m reskin status --job-dir $job
 
 ## 交付与返修
 
-保留原片硬切。连续镜头逐帧检查接缝，必要时用相同源帧上的重叠片段叠化。换画风只改主角材质和光照。换元素核对每次遮挡、搬运、卸货、清空和再次出现。优先复用好片段，按工单和缺陷选择修补或重做，返修后复查两侧动作和音画同步。
+保留原片硬切。连续镜头逐帧检查接缝，必要时用相同源帧上的重叠片段叠化。换画风只改主角材质和光照。换元素核对每次遮挡、搬运、卸货、清空和再次出现。默认仅检测，保留原生生成画面。除接缝拼接外，只有用户明确要求后期，或缺陷段返工和失败重试额度已用尽仍无合格片段，才可用蒙版合成、调色、贴回 UI 等[后期修复](docs/review.md#后期修复条件)。
 
 交付为恒定 24 fps、H.264 High、8 位 yuv420p、x264 CRF 22、faststart MP4。换画风短边 1080，换元素保留原片尺寸并补齐偶数边。保留全部原声音轨，每轨编码为双声道 AAC-LC、44.1 kHz、目标 192 kbps。无声原片保持无声。
 

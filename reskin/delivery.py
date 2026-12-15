@@ -11,6 +11,26 @@ from reskin import runtime, screening, surfaces
 from reskin.common import DELIVERY_FPS_FILTER, FFMPEG, FPS, digest, packet_times, probe, read, run, sha, video_info, write
 
 
+def postprocess_reason(option, parts, exhausted, *, candidate=None):
+    """Require an explicit exception. A failed check or an ordinary redo is never consent."""
+    if option is None:
+        if candidate is not None:
+            raise ValueError("external repairs require --postprocess user-requested or exhausted:<part>")
+        return None
+    if option == "user-requested":
+        return option
+    if isinstance(option, str) and option.startswith("exhausted:"):
+        numbers = option.split(":", 1)[1].split(",")
+        if all(n.isdecimal() and 1 <= int(n) <= len(parts) for n in numbers):
+            indices = {int(n) - 1 for n in numbers}
+            if not exhausted or not all(exhausted(parts[i]) for i in indices):
+                raise ValueError("retry budget still available or missing completed attempt records")
+            if len(indices) < len(parts) and candidate is None:
+                raise ValueError("use a candidate repaired only within the exhausted parts")
+            return option
+    raise ValueError("use user-requested or exhausted:<1-based part numbers> only if no take qualifies")
+
+
 def segment_flags(rows):
     flags = {}
     for row in rows:
@@ -79,6 +99,8 @@ def progress(folder, context, receipt):
     path = Path(previous.get("path", ""))
     if previous.get("candidate") == str(candidate) and path.is_file() and sha(path) == report["sha256"]:
         return {"next": "done", "delivery": str(path)}
+    if "postprocess" not in report:
+        return {"next": "assemble"}
     return {"next": "publish", "candidate": str(candidate), "review_id": report["review_id"],
             "review_page": report.get("review_page")}
 
@@ -122,19 +144,24 @@ def repair_surfaces(original, directory, evaluate, mask=None):
 
 
 def stage(folder, source, context, build, repair, *, size, audio_tracks, actions, flags, card_seconds,
-          segment_reports=(), seams=(), dissolves=(), surface_check=False, auto_restore=False, foreground_mask=None):
+          segment_reports=(), seams=(), dissolves=(), surface_check=False, postprocess=None,
+          parts=(), exhausted=None, defer_restore=False, foreground_mask=None):
     """Reuse a complete matching candidate. Commit the pending manifest only after all evidence succeeds."""
     from reskin.review_page import write_page
 
+    postprocess = postprocess_reason(postprocess, parts, exhausted, candidate=repair)
+    if foreground_mask is not None and not postprocess:
+        raise ValueError("foreground masks require --postprocess")
+    auto_restore = surface_check and bool(postprocess) and repair is None and not defer_restore
     folder.mkdir(parents=True, exist_ok=True)
     pending = folder / "pending.json"
     seams = sorted(set(seams))
     region_key = continuity_key(folder)
-    checks = [surfaces.VERSION] if surface_check or auto_restore else []
+    checks = [surfaces.VERSION] if surface_check else []
     if auto_restore:
         checks.append(surfaces.RESTORE_VERSION)
     build_key = digest([context, seams, dissolves, region_key, sha(source), sha(repair) if repair is not None else None,
-                        size, audio_tracks, actions, flags, card_seconds, *checks])
+                        size, audio_tracks, actions, flags, card_seconds, postprocess, *checks])
     previous = read(pending) if pending.is_file() else {}
     if previous.get("build_key") == build_key:
         files = [previous["source_at_24fps"], previous["template"], *(r["crop"] for r in previous.get("regions", [])),
@@ -159,7 +186,8 @@ def stage(folder, source, context, build, repair, *, size, audio_tracks, actions
             report, trials = repair_surfaces(report, Path(td), lambda video: evaluate(video, reference), foreground_mask)
         report["surface_repair"] = {"before": first, "after": report["surface_report"],
                                     "improved": any(t["improved"] for t in trials), "trials": trials}
-        write(Path(report["candidate"]).with_name("evidence.json"), report)
+    report["postprocess"] = postprocess
+    write(Path(report["candidate"]).with_name("evidence.json"), report)
     write(pending, report)
     return report
 
@@ -322,7 +350,8 @@ def publish(folder, context, review, destination, receipt_path):
     if not pending.is_file():
         raise ValueError("assemble a final candidate before publishing")
     report = read(pending)
-    if report["context"] != context or report.get("continuity_key") != continuity_key(folder):
+    if ("postprocess" not in report or report["context"] != context
+            or report.get("continuity_key") != continuity_key(folder)):
         raise ValueError("the plan or reviewed generations changed; assemble again")
     validate_review(report, review)
     video = Path(report["candidate"])
@@ -351,5 +380,6 @@ def publish(folder, context, review, destination, receipt_path):
                 else:
                     os.link(copy, destination)
             write(receipt_path, {"path": str(destination), "sha256": checksum, "review": review,
+                                 "postprocess": report.get("postprocess"),
                                  "candidate": str(video), "source": report["source"]})
     return str(destination)

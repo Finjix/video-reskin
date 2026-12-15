@@ -520,7 +520,7 @@ def change_take(action, job, source, variant, folder, index, reason, generation_
 
 
 def command(action, job, state, variant, at=None, *, submit_only=False, segment=None, reason=None,
-            generation_id=None, candidate=None, final_review=None, ref_workers=4):
+            generation_id=None, candidate=None, final_review=None, ref_workers=4, postprocess=None):
     """Run one element command for one variant. submit_only (render) only submits the HappyWan generations; Codex
     reference images are always generated synchronously."""
     if "happywan" not in variant:
@@ -736,12 +736,15 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
         stamps = packet_times(original)
         owner = owners(variant, len(stamps))
         seams = [int(stamps[n] * FPS + .5) for n in joins(owner) if min(owner[n - 1], owner[n]) >= 0]
+        def exhausted(g):
+            return element_render.submission_budget(job, g["key"], source["sha256"], variant["id"], g["range"])[0]
+
         return delivery.stage(final, original, context,
                               lambda path: compose(source, variant, generations, path, delivery=True), candidate,
                               size=(info["width"] + info["width"] % 2, info["height"] + info["height"] % 2),
                               audio_tracks=info["audio_tracks"], flags=flags, actions=list(dict.fromkeys(actions)),
                               card_seconds=survey.get("end_card_start"), segment_reports=rows, seams=seams,
-                              surface_check=True, auto_restore=candidate is None)
+                              surface_check=True, postprocess=postprocess, parts=generations, exhausted=exhausted)
     raise ValueError(f"unsupported elements command: {action}")
 
 
@@ -835,6 +838,7 @@ def dispatch(args, job, state):
                     result = command(args.command, job, state, item, args.at, segment=args.segment,
                                      reason=args.reason, generation_id=args.generation_id,
                                      candidate=getattr(args, "candidate", None), submit_only=submit_only,
+                                     postprocess=getattr(args, "postprocess", None),
                                      ref_workers=1 if parallel_refs else 4,
                                      final_review=delivery.review_input(args) if args.command == "publish" else None)
             print(json.dumps({"source" if survey else "variant": key, "result": result}, ensure_ascii=False), flush=True)

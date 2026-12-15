@@ -150,7 +150,7 @@ def scan(reference, candidate, folder):
     cv.imencode(".png", picture)[1].tofile(crop)
     result = {"id": IDENTIFIER, "kind": "surface", "worst_frame": worst, "crop": str(crop),
               "blocked": blocked, "peak_pixels": peak, "frames": len(samples),
-              "next": ("Restore matching background from the aligned source, preserving the moving subject. "
+              "next": ("Compare the native take and source. Select a better take or retry the affected segment. "
                        "Recheck the actual encode." if blocked else "Inspect the worst frame pair.")}
     write(folder / "surface.json", {**result, "version": VERSION, "reference_sha256": sha(Path(reference)),
           "sha256": sha(Path(candidate)), "canvas": list(src.shape[1::-1]), "patch": PATCH,

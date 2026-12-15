@@ -322,6 +322,9 @@ class HappyWanTests(unittest.TestCase):
             self.assertEqual(delivery.progress(root, report["context"], root / "delivery.json")["next"], "repair")
             with self.assertRaisesRegex(ValueError, "continuity defects"):
                 hf.finish(plan, root, review={"review_id": report["review_id"], "summary": "ok"})
+            with self.assertRaisesRegex(ValueError, "postprocess"):
+                hf.finish(plan, root, source)
+            plan["postprocess"] = "user-requested"
             good = hf.finish(plan, root, source)
             self.assertNotEqual(report["review_id"], good["review_id"])
             self.assertFalse(good["repairs"])
