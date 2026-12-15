@@ -46,6 +46,24 @@ class HappyWanTests(unittest.TestCase):
             self.assertEqual(result["blocked"], [[7, 13]])
             self.assertIn("handoff", result["next"])
 
+    def test_counter_rejects_premature_stock_and_late_clear_with_visible_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            clip = root / "counter.mp4"
+            run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=white:s=160x96:r=24:d=1",
+                 "-vf", "drawbox=20:4:60:18:yellow:fill,drawbox=20:40:60:30:yellow:fill:enable='between(n,5,18)'",
+                 "-c:v", "libx264", clip])
+            color = [[[20, 120, 100], [36, 255, 255]]]
+            checks = [dict(id="order", kind="product", keys=[[0, 25, 6, 50, 14], [23, 25, 6, 50, 14]],
+                           hsv=color, min=.5)]
+            for name, start, end, empty in (("before", 0, 7, True), ("ready", 8, 15, False), ("sold", 16, 23, True)):
+                checks.append(dict(id=name, kind="cleared" if empty else "product", hsv=color,
+                                   keys=[[start, 25, 45, 50, 20], [end, 25, 45, 50, 20]],
+                                   **({"max": .05} if empty else {"min": .5})))
+            spec = write(root / "plan.json", {"canvas": [160, 96], "checks": checks})
+            rows = continuity.audit(clip, spec, root)["checks"]
+            self.assertEqual([r["blocked"] for r in rows], [[], [[5, 8]], [], [[16, 19]]])
+
     def test_new_request_cap_and_historical_take_assembly(self):
         hw.input_filter((0, 720))
         hw.input_filter((0, 805), 720)

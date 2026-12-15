@@ -245,6 +245,7 @@ class ElementTests(unittest.TestCase):
         report = self.action("assemble")
         self.assertTrue(any(item["product"] in action for action in report["actions"]))
         self.assertTrue(any("订单" in action for action in report["actions"]))
+        self.assertTrue(any("空台" in action and "售出" in action for action in report["actions"]))
 
     def test_product_must_be_consistent_in_custom_stages(self):
         variant = self.order["variants"][0]

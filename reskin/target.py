@@ -46,7 +46,8 @@ def product_actions(target):
     if not target or not target.get("product"):
         return []
     return [f"每轮加工均由{target['replacement']}制成{target['product']}",
-            f"核对库存、搬运、交付和对应订单图案中的{target['product']}"]
+            f"核对库存、搬运、交付和对应订单图案中的{target['product']}",
+            "对照原片检查首次出料前的空台、每次取走和售出后的余量。订单图案出现时，台面不能提前上货。"]
 
 
 def consistent(rows):
