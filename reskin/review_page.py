@@ -10,6 +10,7 @@ from reskin.common import FPS, ROOT
 
 LABELS = {"join": "接缝复核", "player": "核对主角外观", "cleared": "检查清空后残留", "carried": "检查搬运中变形",
           "preserved": "原片人物与物件对照", "material": "检查纹路、色调与固定光源",
+          "product": "核对加工成品、交付与订单图案",
           "surface": "局部色差闪烁", "flicker": "闪烁", "seam-jump": "接缝跳变", "dropout": "目标消失", "spread": "范围扩大",
           "wide-change": "大面积变化", "unchanged": "目标变化不明显", "outside-change": "区间外变化",
           "early-return": "提前切回原片", "end-card-change": "尾板变化"}

@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from reskin import happywan, runtime
-from reskin.target import consistent, instruction, only, single
+from reskin.target import consistent, instruction, only
 from reskin.common import FFMPEG, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
 # Part of the on-disk request identity, also needed when inspecting a job offline.
@@ -19,6 +19,7 @@ CASH_GUIDANCE = read(ROOT / "assets/prompts.json")["banknotes"]
 PROTAGONIST_GUIDANCE = read(ROOT / "assets/prompts.json")["protagonist"]
 LIFECYCLE_GUIDANCE = read(ROOT / "assets/prompts.json")["object_lifecycle"]
 SINGLE_GUIDANCE = read(ROOT / "assets/prompts.json")["single_target"]
+PRODUCT_GUIDANCE = read(ROOT / "assets/prompts.json")["product_flow"]
 
 
 def default_stages(targets, variant):
@@ -26,7 +27,7 @@ def default_stages(targets, variant):
     target = only(targets, "variant")
     stages = []
     prompt = (f"Replace {target['element']} with {target['replacement']}. "
-              "Match the original movement and occlusion. Preserve camera, UI and other objects.")
+              "Match the original movement and occlusion. Preserve camera, unrelated UI and other objects.")
     for a, b in target["ranges"]:
         if stages and stages[-1]["range"][1] == a:
             stages[-1]["range"][1] = b
@@ -73,10 +74,10 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
             description = segment.get("reference_prompt", segment.get("prompt"))
             if type(frame) is not int or not span[0] <= frame < span[1] or not isinstance(description, str) or not description.strip():
                 raise ValueError(f"{label}: invalid reference_frame or reference_prompt")
-            design = target["replacement"] if target else description
-            edit = (f"Edit this gameplay still in its original art style. Target design: {design}. {description} "
-                    "Keep camera, other objects, character and interface in place. " + CASH_GUIDANCE
-                    + " " + PROTAGONIST_GUIDANCE + " " + SINGLE_GUIDANCE)
+            design = instruction(target) if target else ""
+            edit = (f"Edit this gameplay still in its original art style. {design} {description} "
+                    "Keep camera, other objects, character and interface layout in place. " + CASH_GUIDANCE
+                    + " " + PROTAGONIST_GUIDANCE + " " + SINGLE_GUIDANCE + " " + PRODUCT_GUIDANCE)
             key = digest([source["sha256"], frame, edit, IMAGE_MODEL])
             output = str((job / "elements" / "references" / key / "result.png").resolve())
             recipes[output] = {"frame": frame, "prompt": edit, "model": IMAGE_MODEL}
@@ -144,7 +145,7 @@ def plan(value, ranges, label, clock, survey=None, *, job=None, source=None, tar
                 and any(lo < start < hi for lo, hi in covered)):
             part["continuous"] = True
         if target:
-            part["target"] = single(target["element"], target["replacement"], label)
+            part["target"] = target.copy()
         outputs.append(part)
     return {"segments": outputs, **({"image_tasks": recipes} if recipes else {})}
 
@@ -357,7 +358,7 @@ def submit(folder, source, segment, count, identity, *, budget_job=None, stopped
         images = [asset for asset, metadata in prepared]
         prefix = instruction(segment["target"]) + "\n" if "target" in segment else ""
         prompt = prefix + segment["prompt"] + "\n\n" + " ".join(
-            [CASH_GUIDANCE, PROTAGONIST_GUIDANCE, LIFECYCLE_GUIDANCE, SINGLE_GUIDANCE])
+            [CASH_GUIDANCE, PROTAGONIST_GUIDANCE, LIFECYCLE_GUIDANCE, SINGLE_GUIDANCE, PRODUCT_GUIDANCE])
         if stopped is not None and stopped.is_set():
             return None
         reserve_submission(*allowance)

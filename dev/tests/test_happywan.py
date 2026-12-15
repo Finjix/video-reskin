@@ -10,6 +10,42 @@ from reskin.common import FFMPEG, read, run, sha, video_info, write
 
 
 class HappyWanTests(unittest.TestCase):
+    def test_product_is_locked_across_takes_and_old_submission_can_be_collected(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src.mp4"
+            run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=white:s=120x72:r=24:d=2", src])
+            client = Mock()
+            client.submit_happywan_video.return_value = {"generation_id": "one"}
+            args = dict(source=src, segment="K01", span=(0, 48), prompt="follow the oven",
+                        element="steak", replacement="watermelon", submit_only=True)
+            with patch.object(hw.runtime, "require_lumos", return_value=(client, None)):
+                row = hw.edit(root, **args, product="triangles with green rind")
+                self.assertIn("triangles with green rind", row["prompt"])
+                self.assertNotIn("order bubbles", hw.guidance(True))
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    hw.edit(root, **{**args, "segment": "K02"}, product="steak")
+                old = root / "old"
+                suffix = " " + read(hw.ROOT / "assets/prompts.json")["product_flow"]
+                previous = hw.guidance(False).removesuffix(suffix)
+                with patch.object(hw, "guidance", return_value=previous):
+                    hw.edit(old, **args)
+                self.assertEqual(hw.edit(old, **args)["generation_id"], "one")
+                self.assertEqual(client.submit_happywan_video.call_count, 2)
+
+    def test_product_check_rejects_reversion_after_processing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            clip = root / "stack.mp4"
+            run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=yellow:s=160x96:r=24:d=1",
+                 "-vf", "drawbox=10:10:90:60:brown:fill:enable='between(n,7,12)'", "-c:v", "libx264", clip])
+            spec = write(root / "plan.json", {"canvas": [160, 96], "checks": [
+                {"kind": "product", "id": "cooked", "keys": [[0, 20, 20, 60, 30], [23, 20, 20, 60, 30]],
+                 "hsv": [[[20, 120, 100], [36, 255, 255]]], "min": .1}]})
+            [result] = continuity.audit(clip, spec, root)["checks"]
+            self.assertEqual(result["blocked"], [[7, 13]])
+            self.assertIn("handoff", result["next"])
+
     def test_new_request_cap_and_historical_take_assembly(self):
         hw.input_filter((0, 720))
         hw.input_filter((0, 805), 720)

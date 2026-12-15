@@ -84,7 +84,7 @@ def guidance(style):
     rules = read(ROOT / "assets/prompts.json")
     lines = [rules["style_player" if style else "protagonist"], rules["banknotes"], rules["object_lifecycle"]]
     if not style:
-        lines.append(rules["single_target"])
+        lines.extend([rules["single_target"], rules["product_flow"]])
     return " ".join(lines)
 
 
@@ -146,7 +146,7 @@ def input_filter(span, fit_frames=None):
 
 
 def edit(folder, source, segment, span, prompt, *, style=False, retry=None, submit_only=False,
-         recover_id=None, references=(), fit_frames=None, element=None, replacement=None):
+         recover_id=None, references=(), fit_frames=None, element=None, replacement=None, product=None):
     """One persistent ledger per source/variant directory and stable segment name, across prompt/range edits."""
     a, b = span
     if not 0 <= a < b <= round(video_info(source)["duration"] * FPS):
@@ -162,7 +162,7 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
     folder.mkdir(parents=True, exist_ok=True)
     ledger = folder / "attempts.json"
     text = prompt.strip() + "\n" + guidance(style)
-    if style and (element is not None or replacement is not None):
+    if style and any(value is not None for value in (element, replacement, product)):
         raise ValueError("choose a style edit or a single element edit")
     with runtime.locked(str(ledger)):
         history = read(ledger) if ledger.exists() else []
@@ -171,7 +171,8 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
             raise ValueError("incompatible HappyWan receipt")
         target = None
         if not style:
-            if (last and "target" not in last and retry is None and element is None and replacement is None):
+            if (last and "target" not in last and retry is None and element is None and replacement is None
+                    and product is None):
                 # An already submitted legacy request can be collected without a second charge.
                 rules = read(ROOT / "assets/prompts.json")
                 legacy = prompt.strip() + "\n" + " ".join(
@@ -180,10 +181,15 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
                     raise ValueError("resume the original request or supply a single element and replacement")
                 text = legacy
             else:
-                target = single(element, replacement, segment)
+                target = single(element, replacement, segment, product=product)
                 text = instruction(target) + "\n" + text
                 if last and last.get("target", target) != target:
                     raise ValueError("exactly one element and replacement per video")
+                # Resume a pre-upgrade submission without changing its recorded prompt or spending again.
+                if last and retry is None and not product:
+                    suffix = " " + read(ROOT / "assets/prompts.json")["product_flow"]
+                    if last["prompt"] + suffix == text:
+                        text = last["prompt"]
         if recover_id:
             if not last or last["status"] != "submitting" or retry is not None:
                 raise ValueError("recovery applies only to an unacknowledged submission")
@@ -269,6 +275,7 @@ def main():
     parser.add_argument("--style", action="store_true")
     parser.add_argument("--element", help="single source object class for the entire variant")
     parser.add_argument("--replacement", help="single replacement shared by all segments of this variant")
+    parser.add_argument("--product", help="appearance of the same item after processing and at handoff")
     parser.add_argument("--retry", metavar="REASON")
     parser.add_argument("--recover-id")
     parser.add_argument("--submit-only", action="store_true")
@@ -276,7 +283,7 @@ def main():
     result = edit(args.job_dir, args.source, args.segment, args.frames,
                   args.prompt_file.read_text(encoding="utf-8-sig"), style=args.style,
                   retry=args.retry, submit_only=args.submit_only, recover_id=args.recover_id, references=args.reference,
-                  fit_frames=args.fit_frames, element=args.element, replacement=args.replacement)
+                  fit_frames=args.fit_frames, element=args.element, replacement=args.replacement, product=args.product)
     print(json.dumps(result))
 
 

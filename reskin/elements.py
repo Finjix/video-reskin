@@ -38,7 +38,7 @@ def target_selection(selection, label):
 def target_spec(spec, default_ranges, label):
     if not isinstance(spec, dict):
         raise ValueError(f"{label}: expected a target object")
-    result = target_rule.single(spec.get("element"), spec.get("replacement"), label)
+    result = target_rule.single(spec.get("element"), spec.get("replacement"), label, product=spec.get("product"))
     if "replacement_key" in spec:
         key = spec["replacement_key"]
         if not isinstance(key, str) or not key.strip():
@@ -103,6 +103,10 @@ def variants_from_order(order, sources, delivery, job=None):
         row = {"id": vid, "source": sid, "name": name}
         if "targets" in variant:
             entry = target_rule.only(variant["targets"], vid)
+            if "product" in variant:
+                if entry.get("product", variant["product"]) != variant["product"]:
+                    raise ValueError(f"{vid}: conflicting processed product")
+                entry = {**entry, "product": variant["product"]}
             target = target_spec(entry, variant.get("ranges"), vid)
             if any(key in variant and variant[key] != target[key] for key in ("element", "replacement")):
                 raise ValueError(f"{vid}: exactly one element per video; conflicting target fields")
@@ -148,6 +152,9 @@ def variants_from_order(order, sources, delivery, job=None):
             recipe = element_render.default_stages(targets, variant)
         row["happywan"] = element_render.plan(recipe, row["ranges"], vid, clocks[sid], surveys.get(sid),
                                                job=job, source=source, targets=targets)
+        # The planner has propagated any stage-specific description to every segment.
+        if row["happywan"]["segments"]:
+            row.update(row["happywan"]["segments"][0]["target"])
         protected.update(Path(p) for segment in row["happywan"]["segments"] for p in segment["references"])
         rows.append(row)
     if any((delivery / (row["name"] + ".mp4")).resolve() in protected for row in rows):
@@ -743,6 +750,7 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
         actions = list(variant.get("motion_review", {}))
         targets = variant.get("targets", [variant])
         actions.extend(f"{t['element']} → {t['replacement']}" for t in targets)
+        actions.extend(target_rule.product_actions(variant))
         stamps = packet_times(original)
         owner = owners(variant, len(stamps))
         seams = [int(stamps[n] * FPS + .5) for n in joins(owner) if min(owner[n - 1], owner[n]) >= 0]

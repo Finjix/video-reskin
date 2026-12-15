@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from reskin import delivery, happywan, happywan_repair, seam_color, surfaces
-from reskin.target import consistent
+from reskin.target import consistent, product_actions
 from reskin.common import (DELIVERY_CODEC, FFMPEG, FPS, color_args, digest, probe, read, run, sha,
                            video_info, write)
 
@@ -187,7 +187,7 @@ def finish(plan, folder, candidate=None, review=None, *, defer_restore=False):
         return delivery.publish(folder, context, review, Path(plan["destination"]), folder / "delivery.json", cuts=cuts)
     result = delivery.stage(folder, source, context,
                             lambda out: compose(source, parts, filters, size, out), candidate, size=size,
-                            audio_tracks=info["audio_tracks"], flags={}, actions=plan["actions"],
+                            audio_tracks=info["audio_tracks"], flags={}, actions=plan["actions"] + product_actions(target),
                             card_seconds=card / FPS, seams=seams, dissolves=dissolves, surface_check=bool(target),
                             postprocess=plan.get("postprocess"), parts=parts, exhausted=exhausted,
                             defer_restore=defer_restore, foreground_mask=mask)

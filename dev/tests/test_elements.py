@@ -229,6 +229,31 @@ class ElementTests(unittest.TestCase):
         self.assertIn(element_render.CASH_GUIDANCE, prompt)
         self.assertIn(element_render.PROTAGONIST_GUIDANCE, prompt)
 
+    def test_product_design_follows_raw_ingredient_through_reference_render_and_review(self):
+        item = dict(name="菠萝", element="肉排", replacement="带绿叶的菠萝",
+                    product="有圆孔的金黄烤菠萝圈", ranges=[[0, 30]])
+        self.plan([item])
+        variant = self.state["variants"][0]
+        [task] = variant["happywan"]["image_tasks"].values()
+        self.assertIn(item["product"], task["prompt"])
+        self.assertIn(element_render.PRODUCT_GUIDANCE, task["prompt"])
+        self.plan([{**item, "references": [str(self.reference)]}])
+        self.action("render")
+        prompt = self.requests["generation-1"][1]
+        self.assertIn(item["product"], prompt)
+        self.assertIn("order bubbles", prompt)
+        report = self.action("assemble")
+        self.assertTrue(any(item["product"] in action for action in report["actions"]))
+        self.assertTrue(any("订单" in action for action in report["actions"]))
+
+    def test_product_must_be_consistent_in_custom_stages(self):
+        variant = self.order["variants"][0]
+        variant["product"] = "烤玉米"
+        variant["happywan"]["segments"][1]["product"] = "牛排"
+        with self.assertRaisesRegex(ValueError, "conflicting processed product"):
+            self.plan([variant])
+        self.submit.assert_not_called()
+
     def test_codex_reference_generation_and_reuse(self):
         variant = self.order["variants"][0]
         stage = variant["happywan"]["segments"][0]

@@ -23,6 +23,7 @@ REPAIR = {
     "player": "Restore the source costume, face and silhouette. Retry only the affected shot with material-only guidance.",
     "cleared": "Select a take with an empty machine at the correct time or retry with empty-state guidance.",
     "carried": "Restore the replacement's identifying parts under occlusion. Check entry, carry, transfer and exit.",
+    "product": "Check the processed output, storage, handoff and corresponding order icon. Retry the mismatched stage.",
     "preserved": "Check occlusions. Select or regenerate a take that preserves the non-target through movement and rest.",
     "material": "Compare the same surface before and after the transition. Restore grain, light and props across the shot. Prefer one continuous take.",
 }
