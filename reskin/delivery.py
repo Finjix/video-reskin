@@ -176,6 +176,8 @@ def stage(folder, source, context, build, repair, *, size, audio_tracks, actions
     pending = folder / "pending.json"
     seams = sorted(set(seams))
     region_key = continuity_key(folder)
+    if surface_check:
+        actions = [*actions, "逐段对照原片主角的脸、衣帽、体型和工具，核对接缝两侧及遮挡后再出场"]
     checks = [surfaces.VERSION] if surface_check else []
     if auto_restore:
         checks.append(surfaces.RESTORE_VERSION)

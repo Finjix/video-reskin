@@ -5,7 +5,7 @@
   "style_player": "Preserve the original player and helpers in every view. Change only material response and lighting. Lock face, hair, headwear, beard, silhouette, body proportions, costume design, base colors, carried tools and animation. No new armor, cape or accessories.",
   "object_lifecycle": "Preserve the replacement's identifying shape and parts while caught, carried, occluded and unloaded. Follow the input's disappearance timing. When a container, conveyor or processor clears, it must be empty again. Never paint a permanent copy of the subject on the equipment.",
   "banknotes": "Unless specifically targeted by the edit, preserve all original banknotes, including paper stacks on the payout pad, carried cash, flying or spent notes, and the HUD icon. Match their paper shape, original color, locations, count, timing and motion to the input. Keep a vacant payout pad vacant.",
-  "protagonist": "Unless specifically targeted by the edit, keep the player character exactly as in the input: same model, body shape, face, hair, clothing, colors, held tools, pose, motion and layering in front of or behind other objects.",
+  "protagonist": "Never replace the player. The original video defines the player's identity in every frame, even when a reference or another shot disagrees. Preserve species, face, headwear, hair, silhouette, clothing, colors, tools, motion and occlusion. Customer edits apply only to customers, never to the player or staff.",
   "styles": {
     "realistic": {
       "target": "Realistic materials on all game content; logos, text, numbers and HUD labels unchanged.",

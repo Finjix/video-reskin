@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from reskin import runtime
-from reskin.target import instruction, single
+from reskin.target import instruction, protect_player, single
 from reskin.common import FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
 MAX_RETRIES = 3
@@ -19,6 +19,11 @@ MAX_IMAGES = 50
 MAX_BYTES = 200_000_000
 MIN_FRAMES = VIDEO_MIN_SECONDS * FPS
 MAX_FRAMES = 30 * FPS
+
+# Only for matching an existing paid receipt. New requests always use the live rules.
+_OLD_PLAYER = ("Unless specifically targeted by the edit, keep the player character exactly as in the input: "
+               "same model, body shape, face, hair, clothing, colors, held tools, pose, motion and layering "
+               "in front of or behind other objects.")
 
 
 class ConfirmedFailure(RuntimeError):
@@ -177,18 +182,19 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
                 rules = read(ROOT / "assets/prompts.json")
                 legacy = prompt.strip() + "\n" + " ".join(
                     rules[k] for k in ("protagonist", "banknotes", "object_lifecycle"))
-                if last["prompt"] != legacy:
+                if last["prompt"] not in (legacy, legacy.replace(rules["protagonist"], _OLD_PLAYER)):
                     raise ValueError("resume the original request or supply a single element and replacement")
-                text = legacy
+                text = last["prompt"]
             else:
                 target = single(element, replacement, segment, product=product)
                 text = instruction(target) + "\n" + text
                 if last and last.get("target", target) != target:
                     raise ValueError("exactly one element and replacement per video")
                 # Resume a pre-upgrade submission without changing its recorded prompt or spending again.
-                if last and retry is None and not product:
-                    suffix = " " + read(ROOT / "assets/prompts.json")["product_flow"]
-                    if last["prompt"] + suffix == text:
+                if last and retry is None:
+                    rules = read(ROOT / "assets/prompts.json")
+                    saved = last["prompt"].replace(_OLD_PLAYER, rules["protagonist"])
+                    if saved == text or (not product and saved + " " + rules["product_flow"] == text):
                         text = last["prompt"]
         if recover_id:
             if not last or last["status"] != "submitting" or retry is not None:
@@ -202,6 +208,11 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
             raise ConfirmedFailure(stopped(segment, last["generation_id"], last["error"]))
         while True:
             if not last or retry is not None:
+                protect_player(prompt)
+                if not style:
+                    if not target:
+                        raise ValueError("supply a single element and replacement before retrying a legacy request")
+                    text = instruction(target) + "\n" + prompt.strip() + "\n" + guidance(False)
                 filters = input_filter(span, fit_frames)
                 last = reserve(history, retry or "", text, span)
                 if history and history[-1]["status"] == "failed":

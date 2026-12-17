@@ -10,6 +10,34 @@ from reskin.common import FFMPEG, read, run, sha, video_info, write
 
 
 class HappyWanTests(unittest.TestCase):
+    def test_customer_retry_cannot_expand_to_player_or_reuse_wrong_take(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src.mp4"
+            run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=white:s=120x72:r=24:d=2", src])
+            args = dict(source=src, segment="K01", span=(0, 48), element="顾客", replacement="熊猫",
+                        prompt="严禁替换围栏内的蓝衣主角。不要把主角换成熊猫。Do not change the player.", submit_only=True)
+            client = Mock()
+            client.submit_happywan_video.return_value = {"generation_id": "original"}
+            with patch.object(hw.runtime, "require_lumos", return_value=(client, None)):
+                with patch.object(hw, "guidance", return_value=hw.guidance(False).replace(
+                        read(hw.ROOT / "assets/prompts.json")["protagonist"], hw._OLD_PLAYER)):
+                    hw.edit(root, **args)
+                self.assertEqual(hw.edit(root, **args)["generation_id"], "original")
+                ledger = next(root.glob("*/attempts.json"))
+                [receipt] = read(ledger)
+                receipt.update(status="succeeded", raw=str(ledger.parent / "take-01.mp4"))
+                write(ledger, [receipt])
+                for prompt in ("把所有人物换成熊猫", "主角从第0帧开始就是熊猫", "Replace the hero with a panda"):
+                    with self.subTest(prompt=prompt), self.assertRaisesRegex(ValueError, "主角"):
+                        hw.edit(root, **{**args, "prompt": prompt}, retry="fix seam")
+                self.assertEqual(read(ledger), [receipt])
+                client.submit_happywan_video.assert_called_once()
+                receipt["prompt"] = "把蓝衣主角也换成熊猫"
+                write(ledger, [receipt])
+                with self.assertRaisesRegex(ValueError, "主角"):
+                    hf.finish({"source": str(src), "parts": [{"raw": receipt["raw"]}]}, root / "review")
+
     def test_product_is_locked_across_takes_and_old_submission_can_be_collected(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

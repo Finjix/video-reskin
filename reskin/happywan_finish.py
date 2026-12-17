@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from reskin import delivery, happywan, happywan_repair, seam_color, surfaces
-from reskin.target import consistent, product_actions
+from reskin.target import consistent, product_actions, protect_player
 from reskin.common import (DELIVERY_CODEC, FFMPEG, FPS, color_args, digest, probe, read, run, sha,
                            video_info, write)
 
@@ -163,6 +163,9 @@ def finish(plan, folder, candidate=None, review=None, *, defer_restore=False):
         manifest = take_dir.parent / "target.json"
         if (take_dir / "attempts.json").is_file():
             happywan.check_stopped(take_dir.parent)
+            for take in read(take_dir / "attempts.json"):
+                if take.get("raw") and Path(take["raw"]).resolve() == Path(part["raw"]).resolve():
+                    protect_player(take.get("prompt", ""))
             if manifest.is_file():
                 declarations.append(read(manifest))
     target = consistent(declarations)

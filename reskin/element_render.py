@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from reskin import happywan, runtime
-from reskin.target import consistent, instruction, only
+from reskin.target import consistent, instruction, only, protect_player
 from reskin.common import FFMPEG, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
 # Part of the on-disk request identity, also needed when inspecting a job offline.
@@ -174,6 +174,7 @@ def reference_images(source, plan, *, workers=4):
             if output.is_file() and task.get("sha256") == sha(output):
                 return
             original = folder / "source.png"
+            protect_player(recipe["prompt"])
             still(source["path"], recipe["frame"], original)
             with Image.open(original) as image:
                 aspect = aspect_for(*image.size)
@@ -338,6 +339,7 @@ def submit(folder, source, segment, count, identity, *, budget_job=None, stopped
             if (previous.get("model"), previous.get("generation_mode")) != (MODEL, happywan.MODE):
                 raise ValueError("incompatible HappyWan receipt")
             return previous
+        consistent([segment])
         allowance = (budget_job, identity, source["sha256"], folder.parent.parent.name, segment["range"])
         reserve_submission(*allowance, check_only=True)
         if count > happywan.MAX_FRAMES:

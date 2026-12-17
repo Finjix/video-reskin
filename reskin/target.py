@@ -3,6 +3,34 @@ import re
 import unicodedata
 
 
+# Match the actor, allowing descriptions of a different object such as
+# "主角背上的货物" or "the player's catch". Stills and retries use the same rule.
+_ACTOR = re.compile(r"(?:主角|主人公|玩家角色|玩家)(?:本人)?|(?:所有|全部|全体|每个)的?(?:人物|角色|人(?!群))|"
+                    r"\b(?:player(?: character)?|protagonist|main character|hero|all characters|everyone)\b")
+_DIRECT = re.compile(r"(?:替换|更换|改变|改造|换掉|重绘|重做|换|"
+                     r"\b(?:replace|change|redesign|convert|transform|turn|swap|reskin|make)\b)"
+                     r"(?:\s|the\b|original\b|蓝衣|原版|原片的|画面中的)*$")
+_PASSIVE = re.compile(r"(?:也|都|统一|全部|必须|直接|一起|一并|始终|要|被|全程|和帮工|和工人|\s)*"
+                      r"(?:替换|更换|换掉|换成|换为|变成|改成|改为|改造为|变为|化身|从第?\d+帧开始就是|"
+                      r"(?:is |must be )?(?:replaced|transformed|changed)\b)")
+_NEGATIVE = re.compile(r"(?:严禁|禁止|不要|不得|不能|不可|不许|不|\bnever|\bnot|don't)(?:把|将)?\s*$")
+
+
+def protect_player(text, *, element=False):
+    """Catch explicit scope conflicts. Actual identity still needs a source comparison."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    for clause in re.split(r"[,。.!?;:\n]", text):
+        for match in _ACTOR.finditer(clause):
+            before, after = clause[:match.start()].strip(), clause[match.end():].strip()
+            if re.match(r"(?:的)?(?:手中|背上|身旁|旁边|携带|搬运|拿着|手里|捞起|捕获)|['’]s\b", after):
+                continue
+            verb = _DIRECT.search(before)
+            prefix = before[:verb.start()] if verb else before
+            changes_actor = (verb or _PASSIVE.match(after)) and not _NEGATIVE.search(prefix)
+            if (element and not after) or changes_actor:
+                raise ValueError("禁止更换主角 / preserve the original player: " + clause.strip())
+
+
 def single(element, replacement, label="variant", *, product=None):
     """Keep object names separate from free-form descriptions of motion and appearance."""
     pair = {}
@@ -19,9 +47,12 @@ def single(element, replacement, label="variant", *, product=None):
                 or re.search(subject + r"\s*(?:,|/|\band\b)\s*" + subject, name)):
             raise ValueError(f"{label}: exactly one element and one replacement per video; split the variants")
         pair[field] = value.strip()
+    protect_player(pair["element"], element=True)
+    protect_player(pair["replacement"])
     if product is not None:
         if not isinstance(product, str) or not product.strip():
             raise ValueError(f"{label}: describe the processed product of the replacement")
+        protect_player(product)
         pair["product"] = product.strip()
     return pair
 
@@ -54,6 +85,9 @@ def consistent(rows):
     """Prevent hand-assembled segments from introducing a second declared target."""
     expected = product = None
     for row in rows:
+        for key in ("prompt", "reference_prompt"):
+            if isinstance(row.get(key), str):
+                protect_player(row[key])
         entries = [row]
         if "targets" in row:
             entries.append(only(row["targets"], "assembly"))

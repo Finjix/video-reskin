@@ -229,6 +229,22 @@ class ElementTests(unittest.TestCase):
         self.assertIn(element_render.CASH_GUIDANCE, prompt)
         self.assertIn(element_render.PROTAGONIST_GUIDANCE, prompt)
 
+    def test_player_is_protected_in_targets_stages_and_reference_images(self):
+        item = dict(name="队列", element="围栏外顾客", replacement="熊猫顾客", ranges=[[0, 30]])
+        for actor in ("蓝衣主角", "所有人物", "the player", "main character"):
+            with self.subTest(actor=actor), self.assertRaisesRegex(ValueError, "主角"):
+                self.plan([{**item, "element": actor}])
+        for key, prompt in [("prompt", "把输入视频中所有的人物统一替换为黑白大熊猫角色"),
+                            ("prompt", "主角也换成熊猫"), ("reference_prompt", "Turn the player into a panda."),
+                            ("reference_prompt", "替换蓝衣主角")]:
+            stage = {"range": [0, 30], "prompt": "只换顾客", key: prompt}
+            with self.subTest(prompt=prompt), self.assertRaisesRegex(ValueError, "主角"):
+                self.plan([{**item, "happywan": {"stages": [stage]}}])
+        self.submit.assert_not_called()
+        self.plan([item])
+        [image] = self.state["variants"][0]["happywan"]["image_tasks"].values()
+        self.assertIn("Never replace the player", image["prompt"])
+
     def test_product_design_follows_raw_ingredient_through_reference_render_and_review(self):
         item = dict(name="菠萝", element="肉排", replacement="带绿叶的菠萝",
                     product="有圆孔的金黄烤菠萝圈", ranges=[[0, 30]])
@@ -243,6 +259,7 @@ class ElementTests(unittest.TestCase):
         self.assertIn(item["product"], prompt)
         self.assertIn("order bubbles", prompt)
         report = self.action("assemble")
+        self.assertTrue(any("主角" in action for action in report["actions"]))
         self.assertTrue(any(item["product"] in action for action in report["actions"]))
         self.assertTrue(any("订单" in action for action in report["actions"]))
         self.assertTrue(any("空台" in action and "售出" in action for action in report["actions"]))
