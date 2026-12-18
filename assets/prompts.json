@@ -8,9 +8,9 @@
   "protagonist": "Never replace the player. The original video defines the player's identity in every frame, even when a reference or another shot disagrees. Preserve species, face, headwear, hair, silhouette, clothing, colors, tools, motion and occlusion. Customer edits apply only to customers, never to the player or staff.",
   "styles": {
     "realistic": {
-      "target": "Realistic materials on all game content; logos, text, numbers and HUD labels unchanged.",
-      "image": "Convert Image 1 to realistic materials, but keep all logos, text, numbers and HUD labels unchanged and exclude them from material conversion.",
-      "video": "Edit the video: replace its materials to match the reference images."
+      "target": "Gritty winter realism in subdued daylight. Darker midtones, cool slate shadows, sharp edges, fine grain and slightly rough, weathered surfaces. Preserve bright snow detail and readable gameplay, logos, text, numbers and HUD.",
+      "image": "Restyle Image 1. Use Image 2 only for the visual finish: subdued winter daylight, darker midtones, deep cool shadows with visible detail, muted natural colors, sharp local contrast and a slightly degraded, finely grainy texture. Match the crisp, irregular detail of the snow and worn surfaces where present. Keep white highlights textured. Avoid glossy plastic, bright smooth rendering, crushed blacks and night lighting. Take the full scene, framing, geometry, object counts and interface exclusively from Image 1. Never import scenery, characters, text or props from Image 2. Later images guide continuity within this shot. Keep all logos, text, numbers and HUD labels unchanged and exclude them from material conversion.",
+      "video": "Match the converted references throughout the video. Use subdued daylight, darker midtones, cool detailed shadows, muted colors, crisp local contrast and slightly rough, grainy surfaces. Keep fine texture attached to the moving surfaces, with stable exposure and no flickering noise. Preserve the original framing, objects and action. Keep all logos, text, numbers and HUD labels unchanged in timing, position and brightness."
     },
     "dark": {
       "target": "An eerie dark night in the same stylized 3D game look and terrain, with deep blue shadows, warm lantern glow, weathered dark wood and banners bearing pale ice-blue snowflake motifs; logos, text, numbers and HUD labels unchanged.",

@@ -40,10 +40,14 @@ def look(job):
     return prompt("styles")[read(job / JOB.STATE)["style"]]
 
 
-def style_picture(job):
-    """The style's example picture (assets/styles/<style>.jpg), the look of a source's first converted frame; or
-    None."""
-    path = ROOT / "assets/styles" / (read(job / JOB.STATE)["style"] + ".jpg")
+def style_picture(job, *, continuation=False):
+    """Keep the realistic example in slot 2. Dark continuations use the accepted frames."""
+    style = read(job / JOB.STATE)["style"]
+    if style == "realistic":
+        return ROOT / "assets/styles/realistic.png"
+    if continuation:
+        return None
+    path = ROOT / "assets/styles" / (style + ".jpg")
     return path if path.is_file() else None
 
 
@@ -298,18 +302,19 @@ def convert(job, sid, rid, at, inventory, available):
     task = saved(job, f"image-tasks/{rid}")
     if not out.is_file():
         needed = {x["id"] for x in inventory}
+        example = style_picture(job, continuation=bool(available))
+        limit = 14 if example else 15  # Image 1 is always the source frame.
         selected = []
         for ref in reversed(available):
             if needed.intersection(ref["covers"]):
                 selected.append(ref)
                 needed.difference_update(ref["covers"])
-            if not needed or len(selected) == 15:
+            if not needed or len(selected) == limit:
                 break
         selected = selected or available[-1:]
         ids = [ref["id"] for ref in selected]
-        looks = [Path(ref["path"]) for ref in selected]
-        example = None if available else style_picture(job)
-        looks += [example] if example else []
+        looks = [example] if example else []
+        looks.extend(Path(ref["path"]) for ref in selected)
         info = saved(job, f"catalog/{sid}")
         threads = []
         try:
@@ -321,7 +326,8 @@ def convert(job, sid, rid, at, inventory, available):
         # the Codex thread id names this generation (refs --accept takes it)
         task = put(job, f"image-tasks/{rid}", {"generation_id": threads[-1] if threads else sha(out)[:16],
                                                 "model": IMAGE_MODEL, "dependencies": ids,
-                                                **({"style_picture": example.name} if example else {})})
+                                                **({"style_picture": example.name, "style_sha256": sha(example)}
+                                                   if example else {})})
     coverage = saved(job, f"references/{rid}-coverage")
     entry = {"id": rid, "path": str(out), "at": at / FPS, "dependencies": task.get("dependencies", []),
              "generation_id": task["generation_id"]}

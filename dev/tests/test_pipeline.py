@@ -528,12 +528,19 @@ class MediaTests(unittest.TestCase):
                     self.assertEqual(review['sample_count'],(s['frames'][1]-s['frames'][0])//4)
                     m.approve(job,'S01',p,s)
                 self.assertEqual(len(image_calls),2)
-                # The first conversion takes the style's example picture, if it has one; later ones the earlier result.
-                example=m.ROOT/'assets/styles'/f'{style}.jpg'
-                first=[Path(x).name for x in image_calls[0][1:]]
-                self.assertEqual(first,[example.name] if example.is_file() else [])
-                self.assertEqual(style=='dark',example.is_file())
-                self.assertTrue(all(Path(x).suffix=='.png' for x in image_calls[1][1:]))
+                realistic=style=='realistic'
+                example=m.ROOT/'assets/styles'/('realistic.png' if realistic else 'dark.jpg')
+                self.assertTrue(example.is_file())
+                self.assertEqual(image_calls[0][1:],[example])
+                first_frame=job/'references'/'S01-K01-f0.png'
+                self.assertEqual(image_calls[1][1:],[example,first_frame] if realistic else [first_frame])
+                for call in image_calls:
+                    self.assertTrue(call[0].name.endswith('-source.png'))
+                    task=m.saved(job,'image-tasks/'+call[0].name.removesuffix('-source.png'))
+                    if example in call:
+                        self.assertEqual(task['style_sha256'],m.sha(example))
+                    else:
+                        self.assertNotIn('style_picture',task)
                 self.assertEqual(video_info(Path(video_calls[1][0]['path']))['frames'],48)
                 self.assertTrue(video_calls[1][1][0]['path'].endswith('-tail.png' if suitable_tail else '-f48.png'))
                 self.assertEqual('Start from Image 1.' in video_calls[1][2],suitable_tail)
