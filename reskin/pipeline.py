@@ -459,6 +459,9 @@ def collect_render(job, sid, seg, r):
             service_failure(job, key, r["generation_id"], error)
             failed = {k: v for k, v in r.items() if k not in ("generation_id", "status", "prompt")}
             failed.update(failed_at=time.time(), submissions=r.get("submissions", len(r.get("history", [])) + 1))
+            if happywan.is_timeout(error.generation):
+                failed["submissions"] -= 1
+                failed["retries"] = max(0, failed["submissions"] - 1)
             if failed["submissions"] >= MAX_RETRIES + 1:
                 failed.update(status="stopped", error=str(error), failed_generation_id=r["generation_id"])
             put(job, f"state/{key}", failed)

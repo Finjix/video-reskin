@@ -146,7 +146,7 @@ def exhausted(part):
     raw = Path(part["raw"]).resolve()
     ledger = raw.parent / "attempts.json"
     rows = read(ledger) if ledger.is_file() else []
-    return (len({r["generation_id"] for r in rows if r.get("generation_id")}) >= happywan.MAX_RETRIES + 1
+    return (len({r["generation_id"] for r in rows if r.get("generation_id") and not r.get("timed_out")}) >= happywan.MAX_RETRIES + 1
             and rows[-1]["status"] == "succeeded"
             and all(r["status"] in {"failed", "succeeded"} for r in rows)
             and any(r.get("raw_sha256") == sha(raw) and r["status"] == "succeeded" for r in rows))

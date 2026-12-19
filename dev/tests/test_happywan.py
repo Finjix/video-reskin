@@ -267,6 +267,11 @@ class HappyWanTests(unittest.TestCase):
             self.assertTrue(90 < red[60] < 170)
             self.assertLess(red[67], 10)
 
+    def test_timeout_does_not_consume_retry_or_reuse_attempt_number(self):
+        self.assertTrue(hw.is_timeout({"error_message": "Generation timed out"}))
+        history = [{"status": "failed", "timed_out": i == 9} for i in range(10)]
+        self.assertEqual(hw.reserve(history, "retry", "night", [0, 90])["attempt"], 11)
+
     def test_retries_do_not_reset_on_prompt_or_range_changes(self):
         history = []
         for n in range(10):

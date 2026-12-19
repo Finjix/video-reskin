@@ -233,6 +233,10 @@ class SurfaceTests(unittest.TestCase):
             check("exhausted:1")
         rows[-1].update(status="succeeded", raw_sha256=sha(raw))
         self.assertEqual(check("exhausted:1"), "exhausted:1")
+        rows[0]["timed_out"] = True
+        with self.assertRaisesRegex(ValueError, "retry budget"):
+            check("exhausted:1")
+        del rows[0]["timed_out"]
         rows.reverse()
         with self.assertRaisesRegex(ValueError, "retry budget"):
             check("exhausted:1")

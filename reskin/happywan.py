@@ -30,6 +30,19 @@ class ConfirmedFailure(RuntimeError):
     """Only a verified, terminal provider failure permits automatic resubmission."""
 
 
+def is_timeout(generation):
+    """Use only confirmed failure metadata, never a local polling exception."""
+    for key in ("error_code", "error_message", "raw_error_message", "code", "message", "error"):
+        value = str(generation.get(key, "")).lower().replace("_", " ").replace("-", " ")
+        if any(token in value for token in ("timeout", "time out", "timed out", "deadline exceeded", "超时")):
+            return True
+    return False
+
+
+def counted_attempts(history):
+    return sum(not row.get("timed_out") for row in history)
+
+
 def stopped(segment, gid, error):
     return f"HappyWan stopped {segment}, generation_id={gid}: {error}. No further requests or fallback."
 
@@ -108,7 +121,7 @@ def bind_target(folder, source_hash, target):
 def reserve(history, reason, prompt, span):
     if history and history[-1]["status"] not in {"failed", "succeeded"}:
         raise ValueError("resolve the pending submission before retrying")
-    if len(history) >= MAX_RETRIES + 1:
+    if counted_attempts(history) >= MAX_RETRIES + 1:
         raise ValueError(f"HappyWan segment exhausted the initial edit and {MAX_RETRIES} retries; compare all native takes first")
     if history and not reason.strip():
         raise ValueError("record the observed defect before retrying")
@@ -204,7 +217,7 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
             write(ledger, history)
         if not last and retry is not None:
             raise ValueError("no previous take for this segment; verify the original directory, source and segment ID")
-        if last and last["status"] == "failed" and (last.get("stopped") or len(history) >= MAX_RETRIES + 1):
+        if last and last["status"] == "failed" and (last.get("stopped") or counted_attempts(history) >= MAX_RETRIES + 1):
             raise ConfirmedFailure(stopped(segment, last["generation_id"], last["error"]))
         while True:
             if not last or retry is not None:
@@ -255,8 +268,8 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
                 result = lumos.wait(last["generation_id"])
             except lumos.GenerationFailed as exc:
                 verify(exc.generation, last["generation_id"], failed=True)
-                last.update(status="failed", error=str(exc), failed_at=time.time(),
-                            stopped=len(history) >= MAX_RETRIES + 1 or uploaded_frames > MAX_FRAMES)
+                last.update(status="failed", error=str(exc), failed_at=time.time(), timed_out=is_timeout(exc.generation))
+                last.update(stopped=counted_attempts(history) >= MAX_RETRIES + 1 or uploaded_frames > MAX_FRAMES)
                 write(ledger, history)
                 if last["stopped"]:
                     raise ConfirmedFailure(stopped(segment, last["generation_id"], exc)) from exc

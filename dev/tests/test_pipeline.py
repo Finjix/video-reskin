@@ -220,6 +220,19 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.submits,[])
 
     @patch("reskin.happywan.time.sleep")
+    def test_timeout_on_final_submission_restores_allowance(self, sleep):
+        m.put(self.job,'state/S01-K02',{'submissions':9})
+        m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])
+        m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
+        def wait(key):
+            if key == "v1":
+                raise lumos.GenerationFailed({"generation_id": key, "status": "Failed", "error_code": "TASK_TIMEOUT"})
+            return success(key)
+        self.run_render(wait)
+        r=m.record(self.job,'S01',self.p['segments'][1])
+        self.assertEqual((r['submissions'], r['retries'], r['generation_id']), (10, 9, "v2"))
+
+    @patch("reskin.happywan.time.sleep")
     def test_service_failure_counts_towards_submission_cap(self, sleep):
         m.put(self.job,'state/S01-K02',{'submissions':1})
         m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])

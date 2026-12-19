@@ -107,6 +107,16 @@ class HappyWanSegmentTests(unittest.TestCase):
         self.assertEqual(self.submit.call_count, 4)
 
     @patch("reskin.happywan.time.sleep")
+    @patch.object(pipeline, "MAX_RETRIES", 0)
+    def test_timeout_releases_frame_budget(self, sleep):
+        self.wait.side_effect = [lumos.GenerationFailed({"status": "Failed", "generation_id": "g1",
+                                                        "raw_error_message": "生成超时"}), self.success("g2")]
+        self.obtain(self.segment)
+        self.assertEqual(read(self.request())["timeout_ids"], ["g1"])
+        self.assertEqual(self.submit.call_count, 2)
+        sleep.assert_called_once()
+
+    @patch("reskin.happywan.time.sleep")
     def test_ten_service_failures_are_the_maximum_including_the_initial_submission(self, sleep):
         def fail(gid):
             raise lumos.GenerationFailed({"generation_id": gid, "status": "Failed"})

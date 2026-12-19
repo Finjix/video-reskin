@@ -227,7 +227,7 @@ def submission_history(job, ledger, names):
                   "variant": names.get(slot, slot), "range": request["range"]}
         rejected = [entry.get("generation_id") for entry in request.get("history", [])]
         for generation in [*request.get("failed_generation_ids", []), *rejected, request.get("generation_id")]:
-            if generation and generation not in seen:
+            if generation and generation not in seen and generation not in request.get("timeout_ids", []):
                 rows.append(record)
                 seen.add(generation)
     return rows
@@ -238,6 +238,8 @@ def range_exhausted(rows, attempt, names, limit):
     start, end = attempt["range"]
     events = Counter()
     for row in rows:
+        if row.get("timeout_id"):
+            continue
         same_name = row["variant"] == attempt["variant"]
         renamed_slot = row["slot"] == attempt["slot"] and row["variant"] not in names.values()
         if row["source"] != attempt["source"] or not (same_name or renamed_slot):
@@ -369,9 +371,11 @@ def submit(folder, source, segment, count, identity, *, budget_job=None, stopped
                    "generation_id": generation_id, "status": "submitted", "source_sha256": source["sha256"],
                    "input_sha256": sha(clip), "input_frames_24fps": count, "prompt": prompt,
                    "reference_images": [metadata for asset, metadata in prepared]}
+        if previous.get("timeout_ids"):
+            receipt["timeout_ids"] = previous["timeout_ids"]
         if previous.get("failed_generation_ids"):
             receipt["failed_generation_ids"] = previous["failed_generation_ids"]
-        if previous.get("status") == "failed":
+        if previous.get("status") == "failed" and previous["generation_id"] not in previous.get("timeout_ids", []):
             receipt["failed_generation_ids"] = [*previous.get("failed_generation_ids", []), previous["generation_id"]]
         if previous.get("history"):
             receipt["history"] = previous["history"]
@@ -380,7 +384,7 @@ def submit(folder, source, segment, count, identity, *, budget_job=None, stopped
         return receipt
 
 
-def complete(folder, receipt):
+def complete(folder, receipt, budget_job):
     raw = folder / "model.mp4"
     state = folder / "request.json"
     if receipt.get("status") == "succeeded" and raw.is_file() and sha(raw) == receipt.get("raw_sha256"):
@@ -390,6 +394,19 @@ def complete(folder, receipt):
         result = lumos.wait(receipt["generation_id"])
     except lumos.GenerationFailed as error:
         happywan.verify(error.generation, receipt["generation_id"], failed=True)
+        if happywan.is_timeout(error.generation):
+            gid = receipt["generation_id"]
+            receipt["timeout_ids"] = [*receipt.get("timeout_ids", []), gid]
+            job = budget_job.resolve()
+            with runtime.locked(str(job / "job.json")):
+                ledger = job / "elements" / "submissions.json"
+                if ledger.exists():
+                    rows = read(ledger)
+                    for row in reversed(rows):
+                        if row["key"] == receipt["key"] and row["slot"] == folder.parent.parent.name:
+                            row["timeout_id"] = gid
+                            write(ledger, rows)
+                            break
         write(state, {**receipt, "status": "failed", "error": str(error), "failed_at": time.time()})
         raise happywan.ConfirmedFailure(str(error)) from error
     happywan.verify(result, receipt["generation_id"])
@@ -436,7 +453,7 @@ def obtain(folder, source, variant, times, info, *, budget_job=None, submit_only
         (path, segment, count, key), receipt = pair
         while True:
             try:
-                return complete(path, receipt)
+                return complete(path, receipt, budget_job)
             except happywan.ConfirmedFailure as error:
                 if submission_budget(budget_job, key, source["sha256"], folder.name, segment["range"])[0]:
                     stopped.set()
@@ -506,7 +523,7 @@ def select(folder, identity, segment, chosen, note):
     receipt = {**{k: v for k, v in chosen.items() if k != "review_note"}, "key": identity,
                "range": segment["range"], "status": "succeeded", "raw": str(raw), "history": history,
                "selection": {"mode": "best_available", "reason": note, "from_key": chosen.get("key")}}
-    for field in ("failed_generation_ids",):
+    for field in ("failed_generation_ids", "timeout_ids"):
         if current.get(field):
             receipt[field] = current[field]
     write(state, receipt)
