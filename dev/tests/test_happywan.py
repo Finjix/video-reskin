@@ -112,18 +112,18 @@ class HappyWanTests(unittest.TestCase):
             args = (root, src, "K01", (0, 48), "night")
             client = Mock()
             client.GenerationFailed = lumos.GenerationFailed
-            client.submit_happywan_video.side_effect = [{"generation_id": str(i)} for i in range(4)]
+            client.submit_happywan_video.side_effect = [{"generation_id": str(i)} for i in range(10)]
             client.wait.side_effect = [lumos.GenerationFailed({"status": "Failed", "generation_id": str(i)})
-                                       for i in range(4)]
+                                       for i in range(10)]
             with patch.object(hw.runtime, "require_lumos", return_value=(client, None)):
-                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=3"):
+                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=9"):
                     hw.edit(*args, style=True)
-                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=3"):
+                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=9"):
                     hw.edit(*args, style=True, retry="again")
-                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=3"):
+                with self.assertRaisesRegex(hw.ConfirmedFailure, "stopped K01.*generation_id=9"):
                     hw.edit(root, src, "K02", (0, 48), "night", style=True)
-            self.assertEqual(client.submit_happywan_video.call_count, 4)
-            self.assertEqual(sleep.call_count, 3)
+            self.assertEqual(client.submit_happywan_video.call_count, 10)
+            self.assertEqual(sleep.call_count, 9)
             self.assertTrue(all(179 < c.args[0] <= 180 for c in sleep.call_args_list))
             self.assertTrue(all(r["failed_at"] for r in read(next(root.glob("*/attempts.json")))))
 
@@ -269,10 +269,10 @@ class HappyWanTests(unittest.TestCase):
 
     def test_retries_do_not_reset_on_prompt_or_range_changes(self):
         history = []
-        for n in range(4):
+        for n in range(10):
             row = hw.reserve(history, "residue" if n else "", str(n), [n, n + 90])
             history.append({**row, "status": "failed" if n % 2 else "succeeded"})
-        with self.assertRaisesRegex(ValueError, "3 retries"):
+        with self.assertRaisesRegex(ValueError, "9 retries"):
             hw.reserve(history, "bad", "changed", [0, 100])
         with self.assertRaisesRegex(ValueError, "defect"):
             hw.reserve(history[:1], "", "same", [0, 100])

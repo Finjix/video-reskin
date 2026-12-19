@@ -107,20 +107,20 @@ class HappyWanSegmentTests(unittest.TestCase):
         self.assertEqual(self.submit.call_count, 4)
 
     @patch("reskin.happywan.time.sleep")
-    def test_four_service_failures_are_the_maximum_including_the_initial_submission(self, sleep):
+    def test_ten_service_failures_are_the_maximum_including_the_initial_submission(self, sleep):
         def fail(gid):
             raise lumos.GenerationFailed({"generation_id": gid, "status": "Failed"})
 
         self.wait.side_effect = fail
-        with self.assertRaisesRegex(RuntimeError, "stopped.*g4"):
+        with self.assertRaisesRegex(RuntimeError, "stopped.*g10"):
             self.obtain(self.segment)
-        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(sleep.call_count, 9)
         self.assertTrue(all(179 < c.args[0] <= 180 for c in sleep.call_args_list))
-        with self.assertRaisesRegex(RuntimeError, "stopped.*g4"):
+        with self.assertRaisesRegex(RuntimeError, "stopped.*g10"):
             self.obtain(self.segment)
-        self.assertEqual(self.submit.call_count, 4)
+        self.assertEqual(self.submit.call_count, 10)
         self.assertEqual(read(self.request())["status"], "stopped")
-        self.assertEqual(read(self.request())["failed_generation_ids"], [f"g{i}" for i in range(1,4)])
+        self.assertEqual(read(self.request())["failed_generation_ids"], [f"g{i}" for i in range(1,10)])
 
     @patch.object(pipeline, "MAX_RETRIES", 2)
     def test_reservations_serialize_and_follow_a_variant_through_plan_reordering(self):

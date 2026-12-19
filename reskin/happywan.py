@@ -10,7 +10,7 @@ from reskin import runtime
 from reskin.target import instruction, protect_player, single
 from reskin.common import FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
-MAX_RETRIES = 3
+MAX_RETRIES = 9
 RETRY_INTERVAL = 180
 MODEL = "happywan"
 MODE = "edit"

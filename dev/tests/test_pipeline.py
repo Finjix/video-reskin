@@ -199,10 +199,10 @@ class GateTests(unittest.TestCase):
             post.assert_not_called()
 
     def test_repeated_service_failures_cannot_exceed_cap(self):
-        m.put(self.job,"state/S01-K02",{"submissions":4})
+        m.put(self.job,"state/S01-K02",{"submissions":10})
         m.put(self.job,"references/S01-K02",[{"id":"face","path":"face.png"}])
         m.put(self.job,"references/S01-K02-dependency",{"previous":"K01"})
-        with self.assertRaisesRegex(ValueError,"3 retries"):
+        with self.assertRaisesRegex(ValueError,"9 retries"):
             self.run_render(success)
         self.assertEqual(self.submits,[])
 
@@ -226,7 +226,7 @@ class GateTests(unittest.TestCase):
         m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
         def failed(key):
             raise lumos.GenerationFailed({'generation_id':key,'status':'Failed','error_message':'busy'})
-        with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v3.*busy'):
+        with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v9.*busy'):
             self.run_render(failed)
         r=m.record(self.job,'S01',self.p['segments'][1])
         self.assertNotIn('generation_id',r)
@@ -234,13 +234,13 @@ class GateTests(unittest.TestCase):
         report=m.style_delivery('status',self.job,{},'S01',self.p,None)
         self.assertEqual(report['next'],'stop')
         self.assertIn('busy',report['segments'][-1]['error'])
-        self.assertEqual(r['retries'],3)
-        self.assertEqual(r['submissions'],4)
-        self.assertEqual(len(self.submits),3)
-        self.assertEqual(sleep.call_count,2)
+        self.assertEqual(r['retries'],9)
+        self.assertEqual(r['submissions'],10)
+        self.assertEqual(len(self.submits),9)
+        self.assertEqual(sleep.call_count,8)
         self.assertTrue(all(179 < c.args[0] <= 180 for c in sleep.call_args_list))
-        self.assertEqual([f['generation_id'] for f in m.saved(self.job,'service-failures/S01-K02')],['v1','v2','v3'])
-        with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v3.*busy'):
+        self.assertEqual([f['generation_id'] for f in m.saved(self.job,'service-failures/S01-K02')],[f'v{i}' for i in range(1,10)])
+        with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v9.*busy'):
             self.run_render(success)
         self.assertEqual(self.submits,[])
 
@@ -330,13 +330,13 @@ class GateTests(unittest.TestCase):
         submit.assert_not_called()
         self.assertTrue(m.approved(self.job,'S01',self.p,first))
 
-    def test_exactly_three_redos_shared_across_quality_causes(self):
+    def test_exactly_nine_redos_shared_across_quality_causes(self):
         s=self.p['segments'][1]
-        for i in range(3):
+        for i in range(9):
             r=m.redo(self.job,'S01',self.p,s,'seam' if i%2 else 'segment')
             r.update(**MODEL,status='done',generation_id=f'try{i}')
             m.put(self.job,'state/S01-K02',r)
-        with self.assertRaisesRegex(ValueError,'3 retries'):
+        with self.assertRaisesRegex(ValueError,'9 retries'):
             m.redo(self.job,'S01',self.p,s,'again')
 
     def test_best_available_preserves_review_and_all_attempts(self):
