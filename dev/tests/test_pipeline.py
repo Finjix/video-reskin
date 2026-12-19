@@ -17,7 +17,7 @@ CLEAN = {'flags': [], 'strips': [], 'timeline': ''}   # screening result of a se
 MODEL = {"model": "happywan", "generation_mode": "edit"}
 
 
-def success(key):
+def success(key, *, timeout=None):
     return {"generation_id": key, "generation_config": MODEL, "status": "Succeeded"}
 
 
@@ -224,7 +224,7 @@ class GateTests(unittest.TestCase):
         m.put(self.job,'state/S01-K02',{'submissions':9})
         m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])
         m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
-        def wait(key):
+        def wait(key, *, timeout=None):
             if key == "v1":
                 raise lumos.GenerationFailed({"generation_id": key, "status": "Failed", "error_code": "TASK_TIMEOUT"})
             return success(key)
@@ -233,11 +233,24 @@ class GateTests(unittest.TestCase):
         self.assertEqual((r['submissions'], r['retries'], r['generation_id']), (10, 9, "v2"))
 
     @patch("reskin.happywan.time.sleep")
+    def test_timeout_stop_preserves_normal_budget(self, sleep):
+        m.put(self.job,'state/S01-K02',{'submissions':2})
+        m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])
+        m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
+        def fail(key, *, timeout):
+            self.assertIsNone(timeout)
+            raise lumos.GenerationFailed({"generation_id": key, "status": "Failed", "error_code": "TIMEOUT"})
+        with self.assertRaisesRegex(RuntimeError, "stopped.*v4"):
+            self.run_render(fail)
+        self.assertEqual((len(self.submits), sleep.call_count), (4, 3))
+        self.assertEqual(m.record(self.job,'S01',self.p['segments'][1])['submissions'], 2)
+
+    @patch("reskin.happywan.time.sleep")
     def test_service_failure_counts_towards_submission_cap(self, sleep):
         m.put(self.job,'state/S01-K02',{'submissions':1})
         m.put(self.job,'references/S01-K02',[{'id':'S01-K02-tail','path':'tail.png','covers':[]}])
         m.put(self.job,'references/S01-K02-dependency',{'previous':'K01'})
-        def failed(key):
+        def failed(key, *, timeout=None):
             raise lumos.GenerationFailed({'generation_id':key,'status':'Failed','error_message':'busy'})
         with self.assertRaisesRegex(RuntimeError,'stopped S01-K02.*v9.*busy'):
             self.run_render(failed)
@@ -283,7 +296,7 @@ class GateTests(unittest.TestCase):
             with patch.object(m.runtime, 'require_lumos', side_effect=AssertionError('needs network')):
                 m.render(self.job, 'S01', self.p, s)
             self.assertEqual(m.sha(target), m.sha(raw))
-            wait.assert_called_once_with('active')
+            wait.assert_called_once_with('active', timeout=None)
 
     def test_references_used_later_cannot_be_redone(self):
         m.put(self.job,'references/S01-K02',[{'id':'S01-K01-f0','path':'x.png','covers':[]}])
@@ -513,7 +526,7 @@ class MediaTests(unittest.TestCase):
             with patch.object(lumos,'upload',side_effect=lambda p,*a:{'path':str(p)}),\
                  patch.object(m.codex_image,'generate',side_effect=image_gen),\
                  patch.object(lumos,'submit_happywan_video',side_effect=video_submit) as submit,\
-                 patch.object(lumos,'wait',side_effect=lambda key:{**success(key),'generations':{'media_result':[{'media_url':generations[key]}]}}) as wait,\
+                 patch.object(lumos,'wait',side_effect=lambda key, **kwargs:{**success(key),'generations':{'media_result':[{'media_url':generations[key]}]}}) as wait,\
                  patch.object(net,'download',side_effect=download):
                 for i,s in enumerate(p['segments']):
                     pending=m.refs(job,'S01',p,s)

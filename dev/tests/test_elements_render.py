@@ -46,7 +46,7 @@ class HappyWanSegmentTests(unittest.TestCase):
         return {"generation_id": generation_id}
 
     @staticmethod
-    def success(generation_id):
+    def success(generation_id, *, timeout=None):
         return {"status": "Succeeded", "generation_id": generation_id,
                 "generation_config": {"model": happywan.MODEL, "generation_mode": "edit"},
                 "generations": {"media_result": [{"media_url": "https://test.invalid/" + generation_id}]}}
@@ -117,8 +117,21 @@ class HappyWanSegmentTests(unittest.TestCase):
         sleep.assert_called_once()
 
     @patch("reskin.happywan.time.sleep")
+    def test_timeout_stops_after_three_resubmissions(self, sleep):
+        def fail(gid, *, timeout):
+            self.assertIsNone(timeout)
+            raise lumos.GenerationFailed({"status": "Failed", "generation_id": gid, "error_message": "timeout"})
+        self.wait.side_effect = fail
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "stopped.*g4"):
+                self.obtain(self.segment)
+        self.assertEqual(self.submit.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(len(read(self.request())["timeout_ids"]), 4)
+
+    @patch("reskin.happywan.time.sleep")
     def test_ten_service_failures_are_the_maximum_including_the_initial_submission(self, sleep):
-        def fail(gid):
+        def fail(gid, *, timeout=None):
             raise lumos.GenerationFailed({"generation_id": gid, "status": "Failed"})
 
         self.wait.side_effect = fail
@@ -218,7 +231,7 @@ class HappyWanSegmentTests(unittest.TestCase):
         self.download.assert_not_called()
         Path(complete["raw"]).write_bytes(b"damaged cache")
         self.assertEqual(self.obtain(self.segment), [complete])
-        self.wait.assert_called_once_with("g1")
+        self.wait.assert_called_once_with("g1", timeout=None)
         self.download.assert_called_once()
         self.assertEqual(self.submit.call_count, 1)
 
@@ -283,7 +296,7 @@ class HappyWanSegmentTests(unittest.TestCase):
     @patch("reskin.happywan.time.sleep")
     def test_only_the_failed_interval_resubmits_and_retains_its_history(self, sleep):
         second = {**self.segment, "range": [16, 20]}
-        def fail_first(generation_id):
+        def fail_first(generation_id, *, timeout=None):
             if generation_id == "g1":
                 raise lumos.GenerationFailed({"generation_id": "g1", "status": "Failed", "error_message": "service"})
             return self.success(generation_id)

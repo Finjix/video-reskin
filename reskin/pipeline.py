@@ -132,10 +132,12 @@ def reason_text(reason):
     return text
 
 
-def service_failure(job, key, generation_id, error):
+def service_failure(job, key, generation_id, error, *, timed_out=False):
     """Keep failed submissions on record alongside the segment's shared submission count."""
     rows = saved(job, f"service-failures/{key}", [])
-    put(job, f"service-failures/{key}", [*rows, {"generation_id": generation_id, "error": str(error)}])
+    rows.append({"generation_id": generation_id, "error": str(error), "timed_out": timed_out})
+    put(job, f"service-failures/{key}", rows)
+    return rows
 
 
 def analyze(job, state, sid):
@@ -453,16 +455,17 @@ def collect_render(job, sid, seg, r):
     if not raw.is_file() or (r.get("raw_sha256") and sha(raw) != r["raw_sha256"]):
         lumos, net = runtime.require_lumos()
         try:
-            result = lumos.wait(r["generation_id"])
+            result = lumos.wait(r["generation_id"], timeout=None)
         except lumos.GenerationFailed as error:
             happywan.verify(error.generation, r["generation_id"], failed=True)
-            service_failure(job, key, r["generation_id"], error)
+            timed_out = happywan.is_timeout(error.generation)
+            failures = service_failure(job, key, r["generation_id"], error, timed_out=timed_out)
             failed = {k: v for k, v in r.items() if k not in ("generation_id", "status", "prompt")}
             failed.update(failed_at=time.time(), submissions=r.get("submissions", len(r.get("history", [])) + 1))
-            if happywan.is_timeout(error.generation):
+            if timed_out:
                 failed["submissions"] -= 1
                 failed["retries"] = max(0, failed["submissions"] - 1)
-            if failed["submissions"] >= MAX_RETRIES + 1:
+            if happywan.timeout_exhausted(failures) or failed["submissions"] >= MAX_RETRIES + 1:
                 failed.update(status="stopped", error=str(error), failed_generation_id=r["generation_id"])
             put(job, f"state/{key}", failed)
             raise happywan.ConfirmedFailure(f"{error}; recorded as a service failure") from error

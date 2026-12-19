@@ -225,6 +225,10 @@ def submission_history(job, ledger, names):
         slot = path.parents[2].name
         record = {"key": request["key"], "source": request["source_sha256"], "slot": slot,
                   "variant": names.get(slot, slot), "range": request["range"]}
+        for gid in request.get("timeout_ids", []):
+            if gid not in seen:
+                rows.append({**record, "timeout_id": gid})
+                seen.add(gid)
         rejected = [entry.get("generation_id") for entry in request.get("history", [])]
         for generation in [*request.get("failed_generation_ids", []), *rejected, request.get("generation_id")]:
             if generation and generation not in seen and generation not in request.get("timeout_ids", []):
@@ -233,12 +237,12 @@ def submission_history(job, ledger, names):
     return rows
 
 
-def range_exhausted(rows, attempt, names, limit):
+def range_exhausted(rows, attempt, names, limit, *, timeouts=False):
     """A shifted, split or merged interval still consumes the allowance of the original pictures."""
     start, end = attempt["range"]
     events = Counter()
     for row in rows:
-        if row.get("timeout_id"):
+        if bool(row.get("timeout_id")) != timeouts:
             continue
         same_name = row["variant"] == attempt["variant"]
         renamed_slot = row["slot"] == attempt["slot"] and row["variant"] not in names.values()
@@ -264,7 +268,9 @@ def submission_budget(job, key, source_hash, slot, span):
     attempt = {"key": key, "source": source_hash, "variant": names.get(slot, slot), "slot": slot, "range": span}
     history = submission_history(job, ledger, names)
     from reskin.pipeline import MAX_RETRIES
-    return range_exhausted(history, attempt, names, 1 + MAX_RETRIES), ledger, history, attempt
+    exhausted = range_exhausted(history, attempt, names, 1 + MAX_RETRIES)
+    timeout_stop = range_exhausted(history, attempt, names, 1 + happywan.MAX_TIMEOUT_RETRIES, timeouts=True)
+    return exhausted, timeout_stop, ledger, history, attempt
 
 
 def reserve_submission(job, key, source_hash, slot, span, *, check_only=False):
@@ -274,7 +280,9 @@ def reserve_submission(job, key, source_hash, slot, span, *, check_only=False):
     job = job.resolve()
     state = job / "job.json"
     with runtime.locked(str(state)):
-        exhausted, ledger, history, attempt = submission_budget(job, key, source_hash, slot, span)
+        exhausted, timeout_stop, ledger, history, attempt = submission_budget(job, key, source_hash, slot, span)
+        if timeout_stop:
+            raise ValueError(f"HappyWan {slot} {span}: timeout retries exhausted")
         from reskin.pipeline import MAX_RETRIES
         segment_limit = 1 + MAX_RETRIES
         if exhausted:
@@ -391,7 +399,7 @@ def complete(folder, receipt, budget_job):
         return receipt
     lumos, net = runtime.require_lumos()
     try:
-        result = lumos.wait(receipt["generation_id"])
+        result = lumos.wait(receipt["generation_id"], timeout=None)
     except lumos.GenerationFailed as error:
         happywan.verify(error.generation, receipt["generation_id"], failed=True)
         if happywan.is_timeout(error.generation):
@@ -455,7 +463,9 @@ def obtain(folder, source, variant, times, info, *, budget_job=None, submit_only
             try:
                 return complete(path, receipt, budget_job)
             except happywan.ConfirmedFailure as error:
-                if submission_budget(budget_job, key, source["sha256"], folder.name, segment["range"])[0]:
+                exhausted, timeout_stop, *_ = submission_budget(
+                    budget_job, key, source["sha256"], folder.name, segment["range"])
+                if exhausted or timeout_stop:
                     stopped.set()
                     state = path / "request.json"
                     write(state, {**read(state), "status": "stopped"})

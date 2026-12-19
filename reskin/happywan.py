@@ -11,6 +11,7 @@ from reskin.target import instruction, protect_player, single
 from reskin.common import FFMPEG, FPS, ROOT, VIDEO_MIN_SECONDS, digest, log, read, run, sha, video_info, write
 
 MAX_RETRIES = 9
+MAX_TIMEOUT_RETRIES = 3
 RETRY_INTERVAL = 180
 MODEL = "happywan"
 MODE = "edit"
@@ -41,6 +42,10 @@ def is_timeout(generation):
 
 def counted_attempts(history):
     return sum(not row.get("timed_out") for row in history)
+
+
+def timeout_exhausted(history):
+    return sum(bool(row.get("timed_out")) for row in history) > MAX_TIMEOUT_RETRIES
 
 
 def stopped(segment, gid, error):
@@ -121,6 +126,8 @@ def bind_target(folder, source_hash, target):
 def reserve(history, reason, prompt, span):
     if history and history[-1]["status"] not in {"failed", "succeeded"}:
         raise ValueError("resolve the pending submission before retrying")
+    if timeout_exhausted(history):
+        raise ValueError("HappyWan timeout retries exhausted")
     if counted_attempts(history) >= MAX_RETRIES + 1:
         raise ValueError(f"HappyWan segment exhausted the initial edit and {MAX_RETRIES} retries; compare all native takes first")
     if history and not reason.strip():
@@ -217,7 +224,8 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
             write(ledger, history)
         if not last and retry is not None:
             raise ValueError("no previous take for this segment; verify the original directory, source and segment ID")
-        if last and last["status"] == "failed" and (last.get("stopped") or counted_attempts(history) >= MAX_RETRIES + 1):
+        if last and last["status"] == "failed" and (last.get("stopped") or timeout_exhausted(history)
+                                                    or counted_attempts(history) >= MAX_RETRIES + 1):
             raise ConfirmedFailure(stopped(segment, last["generation_id"], last["error"]))
         while True:
             if not last or retry is not None:
@@ -263,13 +271,13 @@ def edit(folder, source, segment, span, prompt, *, style=False, retry=None, subm
                 return last
             lumos, net = runtime.require_lumos()
             try:
-                # Some transient provider failures are only reported at the one-hour mark.
                 # A local timeout must leave the original ID resumable.
-                result = lumos.wait(last["generation_id"])
+                result = lumos.wait(last["generation_id"], timeout=None)
             except lumos.GenerationFailed as exc:
                 verify(exc.generation, last["generation_id"], failed=True)
                 last.update(status="failed", error=str(exc), failed_at=time.time(), timed_out=is_timeout(exc.generation))
-                last.update(stopped=counted_attempts(history) >= MAX_RETRIES + 1 or uploaded_frames > MAX_FRAMES)
+                last.update(stopped=timeout_exhausted(history) or counted_attempts(history) >= MAX_RETRIES + 1
+                            or uploaded_frames > MAX_FRAMES)
                 write(ledger, history)
                 if last["stopped"]:
                     raise ConfirmedFailure(stopped(segment, last["generation_id"], exc)) from exc

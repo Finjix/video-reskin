@@ -272,6 +272,12 @@ class HappyWanTests(unittest.TestCase):
         history = [{"status": "failed", "timed_out": i == 9} for i in range(10)]
         self.assertEqual(hw.reserve(history, "retry", "night", [0, 90])["attempt"], 11)
 
+    def test_four_timeouts_stop_even_with_unused_normal_retries(self):
+        history = [{"status": "failed", "timed_out": True}] * 3
+        hw.reserve(history, "retry", "night", [0, 90])
+        with self.assertRaisesRegex(ValueError, "timeout retries exhausted"):
+            hw.reserve(history + [history[0]], "retry", "night", [0, 90])
+
     def test_retries_do_not_reset_on_prompt_or_range_changes(self):
         history = []
         for n in range(10):
@@ -326,7 +332,7 @@ class HappyWanTests(unittest.TestCase):
                 client.wait.side_effect = TimeoutError("local timeout")
                 with self.assertRaises(TimeoutError):
                     hw.edit(*args, style=True)
-                client.wait.assert_called_once_with("one")
+                client.wait.assert_called_once_with("one", timeout=None)
                 with self.assertRaisesRegex(ValueError, "pending"):
                     hw.edit(*args, style=True, retry="still running")
                 client.wait.side_effect = None
