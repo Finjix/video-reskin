@@ -102,7 +102,6 @@ class LocalWorkflowTests(unittest.TestCase):
             single = screening.extract_frames(video, [n], self.root / str(n))
             self.assertEqual(sha(frames[n]), sha(single[n]))
 
-    @patch.dict("os.environ", RESKIN_DELIVERY_FPS="24")
     def test_style_delivery_keeps_all_audio_and_source_color_and_recovers_cached_candidate(self):
         source = self.root / "音轨 & sample.mp4"
         pipeline.ff(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2", "-f", "lavfi", "-i",
@@ -148,4 +147,17 @@ class LocalWorkflowTests(unittest.TestCase):
         args.card_frame = 36
         path = Path(command("publish"))
         self.assertEqual(sha(path), report["sha256"])
+        self.assertEqual(video_info(path)["fps"], 24)
         self.assertEqual(command("status")["next"], "done")
+        with patch.object(delivery.shutil, "copyfile", side_effect=AssertionError("copied twice")):
+            self.assertEqual(command("publish"), str(path))
+
+        # An older export with its own valid receipt must still match the reviewed bytes.
+        receipt = folder / "final-review/S01/delivery.json"
+        note = json.loads(receipt.read_text(encoding="utf-8"))
+        self.assertEqual((note["sha256"], note["fps"]), (report["sha256"], 24))
+        path.write_bytes(b"older export")
+        write(receipt, {**note, "sha256": sha(path)})
+        self.assertEqual(command("status")["next"], "publish")
+        command("publish")
+        self.assertEqual(sha(path), report["sha256"])

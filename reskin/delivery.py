@@ -1,4 +1,4 @@
-"""Stage a 24 fps review master and publish a validated, double-rate delivery."""
+"""Publish the reviewed 24 fps file byte for byte."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from reskin import interpolate, runtime, screening, surfaces
+from reskin import runtime, screening, surfaces
 from reskin.common import DELIVERY_FPS_FILTER, FFMPEG, FPS, digest, packet_times, probe, read, run, sha, video_info, write
 
 
@@ -85,23 +85,10 @@ def continuity_key(folder):
     return plan_hash(folder / "continuity-plan.json")
 
 
-def delivery_fps():
-    rate = os.environ.get("RESKIN_DELIVERY_FPS", str(interpolate.OUTPUT_FPS))
-    if rate not in (str(FPS), str(interpolate.OUTPUT_FPS)):
-        raise ValueError("RESKIN_DELIVERY_FPS must be 48 or 24")
-    return int(rate)
-
-
 def delivered(previous, report, path):
     return (previous.get("candidate") == report["candidate"] and previous.get("path") == str(path)
-            and previous.get("master_sha256", previous.get("sha256")) == report["sha256"]
-            and previous.get("fps", FPS) == delivery_fps() and path.is_file() and sha(path) == previous["sha256"])
-
-
-def survey_cuts(survey):
-    times = [row["time"] for row in survey.get("cuts", []) if row.get("kind") == "hard_cut"]
-    times.extend(row[k] for row in survey.get("non_game", []) for k in ("start", "end"))
-    return [round(float(t) * FPS) for t in times]
+            and previous.get("sha256") == report["sha256"]
+            and path.is_file() and sha(path) == report["sha256"])
 
 
 def progress(folder, context, receipt):
@@ -366,7 +353,7 @@ def validate_review(report, review):
         raise ValueError(f"flag dispositions differ: missing {sorted(expected-covered)}, extra {sorted(covered-expected)}")
 
 
-def publish(folder, context, review, destination, receipt_path, *, cuts=()):
+def publish(folder, context, review, destination, receipt_path):
     pending = folder / "pending.json"
     if not pending.is_file():
         raise ValueError("assemble a final candidate before publishing")
@@ -393,18 +380,10 @@ def publish(folder, context, review, destination, receipt_path, *, cuts=()):
             legacy = not previous and review.get("previous_delivery_sha256") == existing
             if not (managed or legacy):
                 raise FileExistsError(f"delivery filename is already occupied: {destination}")
-        rate = delivery_fps()
         with TemporaryDirectory(dir=destination.parent) as td:
             copy = Path(td) / "delivery.mp4"
-            interpolation = None
-            if rate == interpolate.OUTPUT_FPS:
-                interpolation = interpolate.convert(video, copy, cuts=[*cuts, report.get("planned_card_frame")])
-                if interpolation["source_sha256"] != checksum:
-                    raise ValueError("master changed after review")
-            else:
-                shutil.copyfile(video, copy)
-            result_hash = sha(copy)
-            if result_hash != (interpolation["sha256"] if interpolation else checksum):
+            shutil.copyfile(video, copy)
+            if sha(copy) != checksum:
                 raise ValueError("delivery changed after verification")
             if existing is None:
                 if os.name == "nt":
@@ -413,10 +392,9 @@ def publish(folder, context, review, destination, receipt_path, *, cuts=()):
                     os.link(copy, destination)
             elif sha(destination) != existing:
                 raise FileExistsError(f"delivery changed during export: {destination}")
-            elif existing != result_hash:
+            elif existing != checksum:
                 copy.replace(destination)
-            write(receipt_path, {"path": str(destination), "sha256": result_hash, "review": review,
-                                 "master_sha256": checksum, "fps": rate, "interpolation": interpolation,
+            write(receipt_path, {"path": str(destination), "sha256": checksum, "fps": FPS, "review": review,
                                  "postprocess": report.get("postprocess"),
                                  "candidate": str(video), "source": report["source"]})
     return str(destination)

@@ -743,8 +743,7 @@ def command(action, job, state, variant, at=None, *, submit_only=False, segment=
             if variant not in latest["variants"] or latest.get("surveys", {}).get(source["id"], {}) != survey:
                 raise ValueError("variant plan changed; render and review the current plan")
             if action == "publish":
-                return delivery.publish(final, context, final_review, destination, folder / "delivery.json",
-                                        cuts=delivery.survey_cuts(survey))
+                return delivery.publish(final, context, final_review, destination, folder / "delivery.json")
         original = Path(source["path"])
         info = video_info(original)
         actions = list(variant.get("motion_review", {}))

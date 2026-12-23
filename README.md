@@ -11,8 +11,6 @@ python -m pip install -r requirements.txt
 python -m reskin runtime --feature media
 ```
 
-默认交付 **48 fps**。审核仍用 24 fps 母版，发布时在本机用 RIFE 4.26 全分辨率补帧。需要支持 CUDA 的 PyTorch。已配置的机器运行 `python -m reskin runtime --feature interpolation` 检查显卡与依赖。安装、离线缓存和已有成片的用法见[两倍补帧](docs/review.md#两倍补帧)。
-
 本地勘察、计划和复核使用 Pillow、FFmpeg 和 FFprobe。接缝自动校色需要 NumPy，换元素的[逐帧色差检查和修复](docs/review.md#局部色差闪烁)另用 OpenCV。新参考图调用 Codex 内置 image_gen，使用本机 Codex 登录，找不到可执行文件时设置 `CODEX_EXE`。视频生成用共享 [lumos-api](https://github.com/Finjix/lumos-api) 登录，凭据保存在 `%USERPROFILE%\.lumos-api`。需要提交视频时用 `python -m reskin auth` 检查，登录失效时运行 `python -m reskin login`。
 
 ## 使用已有素材
@@ -65,7 +63,7 @@ python -m reskin status --job-dir $job
 
 保留原片硬切。拼接连续镜头时[自动匹配接缝亮度和色度](docs/review.md#接缝和动作)，逐帧检查过渡，必要时用相同源帧上的重叠片段叠化。换画风只改主角材质和光照。换元素核对每次遮挡、搬运、卸货、清空和再次出现。涉及加工时用 [`product` 描述成品](docs/elements.md#加工后的成品)，核对原料、加工产物、库存、交付和订单图案是否一致。默认仅检测，保留原生生成画面。除接缝拼接外，只有用户明确要求后期，或缺陷段返工和失败重试额度已用尽仍无合格片段，才可用蒙版合成、调色、贴回 UI 等[后期修复](docs/review.md#后期修复条件)。
 
-审核母版为 24 fps、x264 CRF 22。默认交付为恒定 48 fps、H.264 High、8 位 yuv420p、x264 CRF 15、faststart MP4。换画风短边 1080，换元素保留原片尺寸并补齐偶数边。保留全部原声音轨，每轨编码为双声道 AAC-LC、44.1 kHz、目标 192 kbps。无声原片保持无声。
+直接交付审核通过的母版，发布时不重新编码。默认生成恒定 **24 fps**、H.264 High、8 位 yuv420p、x264 CRF 22 的 faststart MP4。换画风短边 1080，换元素保留原片尺寸并补齐偶数边。保留全部原声音轨，每轨编码为双声道 AAC-LC、44.1 kHz、目标 192 kbps。无声原片保持无声。
 
 - [工作流入口](.claude/skills/video-reskin/SKILL.md) · [换画风与命令](docs/workflow.md) · [换元素与多版计划](docs/elements.md) · [复核和发布](docs/review.md)
 - [生成提示词](assets/prompts.json) · [实测记录](dev/VALIDATION.md)
